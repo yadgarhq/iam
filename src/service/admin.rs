@@ -102,6 +102,23 @@ fn check_stored_names(r: &CreateUserRequest) -> Result<(), Status> {
     Ok(())
 }
 
+/// What [`IamService::lookup_user`] can refuse WITHOUT reaching the store.
+///
+/// The bound is on the RAW bytes, as `create_user` applies it, and the emptiness
+/// check is on the normalised name. Neither message echoes the submitted name.
+fn check_lookup_name(external_id: &str) -> Result<(), Status> {
+    if external_id.len() > MAX_ENCRYPTED_FIELD_BYTES {
+        return Err(Status::invalid_argument(
+            "`external_id` is longer than the store will hold: at most 484 bytes, \
+             counted as bytes and not as characters",
+        ));
+    }
+    if external_id.trim().to_lowercase().is_empty() {
+        return Err(Status::invalid_argument("`external_id` must not be empty"));
+    }
+    Ok(())
+}
+
 impl Iam {
     pub(super) async fn set_user_admin_inner(
         &self,
@@ -283,6 +300,45 @@ impl Iam {
             ..Default::default()
         });
         Ok(Response::new(CreateUserResponse { meta: created.meta }))
+    }
+
+    /// A read: nothing is written and nothing is invalidated. Only the blind
+    /// index and the unverified actor go to `iam-db`.
+    pub(super) async fn lookup_user_inner(
+        &self,
+        req: Request<LookupUserRequest>,
+        call: Call,
+    ) -> Result<Response<LookupUserResponse>, Status> {
+        let deadline = Deadline::of(&req);
+        if let Err(refusal) = check_lookup_name(&req.get_ref().external_id) {
+            call.fail("INVALID_ARGUMENT");
+            return Err(refusal);
+        }
+        let mut upstream = Request::new(db::LookupUserRequest {
+            external_id_blind_index: self.keys.blind_index(&req.get_ref().external_id),
+            unverified_actor: req.get_ref().unverified_actor.clone(),
+        });
+        forward_request_id(&req, &mut upstream);
+
+        let (answered, call) = self
+            .ask_recorded(deadline, call, upstream, |mut c, r| async move {
+                c.lookup_user(r).await
+            })
+            .await?;
+
+        // THE CONTRACT SAYS `user_id` IS ALWAYS SET ON OK; an empty one is not
+        // relayed as success.
+        let user_id = answered.user_id;
+        if user_id.is_empty() {
+            call.fail("INTERNAL");
+            return Err(Status::internal("the store answered without a user id"));
+        }
+        call.finish(Outcome {
+            status: "OK",
+            rows: 1,
+            ..Default::default()
+        });
+        Ok(Response::new(LookupUserResponse { user_id }))
     }
 
     /// RETIRED (ADR-0963 (7)): teams are declared in GitOps and written by

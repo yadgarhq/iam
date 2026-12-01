@@ -64,6 +64,10 @@ struct Asked {
     set: Vec<db::SetKeyIdentityRequest>,
     list: Vec<db::ListKeyIdentityEvidenceRequest>,
     adopt: Vec<db::AdoptKeyIdentityRequest>,
+    /// Every call to a arm the check never reaches (iamdb v1.29.1).
+    lookup_user: Vec<db::LookupUserRequest>,
+    /// Every call to a arm the check never reaches (iamdb v1.29.1).
+    rotate_key_identity: Vec<db::RotateKeyIdentityRequest>,
     /// The raw `grpc-timeout` each round trip arrived with (ADR-1019).
     told: Vec<Option<String>>,
 }
@@ -295,6 +299,36 @@ impl IamDbService for FakeTwin {
         _r: Request<db::SyncTeamsRequest>,
     ) -> Result<Response<db::SyncTeamsResponse>, Status> {
         unimplemented!("the key-identity check never calls this arm")
+    }
+
+    // The two arms added at iamdb v1.29.1. They RECORD and then refuse: `tonic`
+    // turns a panic into a status and the check discards the status, so the
+    // recorded request is the only witness of a stray call.
+
+    async fn lookup_user(
+        &self,
+        r: Request<db::LookupUserRequest>,
+    ) -> Result<Response<db::LookupUserResponse>, Status> {
+        {
+            let mut asked = self.asked.lock().expect("asked");
+            asked.lookup_user.push(r.into_inner());
+        }
+        Err(Status::unimplemented(
+            "the key-identity check never calls this arm",
+        ))
+    }
+
+    async fn rotate_key_identity(
+        &self,
+        r: Request<db::RotateKeyIdentityRequest>,
+    ) -> Result<Response<db::RotateKeyIdentityResponse>, Status> {
+        {
+            let mut asked = self.asked.lock().expect("asked");
+            asked.rotate_key_identity.push(r.into_inner());
+        }
+        Err(Status::unimplemented(
+            "the key-identity check never calls this arm",
+        ))
     }
 }
 
@@ -1253,6 +1287,65 @@ async fn both_round_trips_tell_the_store_the_ceiling() {
         told,
         vec![TEST_CEILING, TEST_CEILING],
         "the read, then the write"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// THE ARMS ADDED AT IAMDB v1.29.1: THE CHECK NEVER REACHES THEM
+// ---------------------------------------------------------------------------
+
+/// AC6: a passed check on MATCH calls neither `LookupUser` nor
+/// `RotateKeyIdentity`. The recorded requests are the witness.
+#[tokio::test]
+async fn new_arms_a_matching_marker_reaches_neither() {
+    let (client, asked) = twin(Script {
+        get: vec![Answer::Outcome(raw(db::KeyIdentityOutcome::Match))],
+        ..Default::default()
+    })
+    .await;
+    let outcome =
+        tokio::time::timeout(WINDOW, watch(client, TEST_CEILING, identity(), brisk())).await;
+    // AC6: the check passed and did not end the serve.
+    assert!(outcome.is_err(), "a passed check never ends the serve");
+    let asked = asked.lock().expect("asked");
+    // AC6: one read, no write, no list, no adopt.
+    assert_eq!(asked.get.len(), 1);
+    assert!(asked.set.is_empty());
+    assert!(asked.list.is_empty());
+    assert!(asked.adopt.is_empty());
+    // AC6: neither new arm was reached.
+    assert!(asked.lookup_user.is_empty(), "LookupUser was called");
+    assert!(
+        asked.rotate_key_identity.is_empty(),
+        "RotateKeyIdentity was called"
+    );
+}
+
+/// AC6: an empty store is recorded and passes, and the check still calls
+/// neither new arm.
+#[tokio::test]
+async fn new_arms_an_empty_store_is_recorded_and_reaches_neither() {
+    let (client, asked) = twin(Script {
+        get: vec![Answer::Outcome(raw(db::KeyIdentityOutcome::Absent))],
+        set: vec![Answer::Outcome(raw(db::KeyIdentityOutcome::Recorded))],
+        ..Default::default()
+    })
+    .await;
+    let outcome =
+        tokio::time::timeout(WINDOW, watch(client, TEST_CEILING, identity(), brisk())).await;
+    // AC6: the check passed and did not end the serve.
+    assert!(outcome.is_err(), "a passed check never ends the serve");
+    let asked = asked.lock().expect("asked");
+    // AC6: one read, one write, no list, no adopt.
+    assert_eq!(asked.get.len(), 1);
+    assert_eq!(asked.set.len(), 1);
+    assert!(asked.list.is_empty());
+    assert!(asked.adopt.is_empty());
+    // AC6: neither new arm was reached.
+    assert!(asked.lookup_user.is_empty(), "LookupUser was called");
+    assert!(
+        asked.rotate_key_identity.is_empty(),
+        "RotateKeyIdentity was called"
     );
 }
 

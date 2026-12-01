@@ -131,6 +131,18 @@ impl IamService for Iam {
             .await
     }
 
+    /// A username to its `user_id`, for the gateway's administrators only.
+    ///
+    /// Forwards the blind index to `iam-db`; the plaintext name never leaves
+    /// this service. See `lookup_user_inner` in `admin.rs` for the rules.
+    async fn lookup_user(
+        &self,
+        req: Request<LookupUserRequest>,
+    ) -> Result<Response<LookupUserResponse>, Status> {
+        self.lookup_user_as(caller_common_name(&req).as_deref(), req)
+            .await
+    }
+
     /// Set or clear D73's admin flag, and publish the invalidation.
     ///
     /// **ONE HOP, AND IT ADDS NO RULE OF ITS OWN.** `iamdb.v1.SetUserAdmin`
