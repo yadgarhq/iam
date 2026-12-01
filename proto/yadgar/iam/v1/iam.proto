@@ -203,8 +203,8 @@ message LoginRequest {
   // this and `RedeemEnrolmentRequest.label` and `IssueCredentialRequest.label`
   // are one field landing in one `label VARCHAR(255)` column on utf8mb4
   // (`iam-db/src/schema.rs:186`). Enforced in `iam` at
-  // `iam/src/service.rs:87` (`MAX_LABEL_CHARS`) and
-  // `iam/src/service.rs:1043` (`check_label`), and a second time at the
+  // `iam/src/service/validate.rs:54` (`MAX_LABEL_CHARS`) and
+  // `iam/src/service/validate.rs:201` (`check_label`), and a second time at the
   // gateway, `gateway/src/http.rs:100` and `:613`.
   string label = 3;
 }
@@ -741,6 +741,67 @@ message ListCredentialsResponse {
   string next_page_token = 2;
 }
 
+// Name the `user_id` behind an operator-facing username (ledger 1614,
+// yaadgaar #270). The only route from an `external_id` to an id: CreateUser
+// answers the id once, and an operator who did not record it (an estate
+// service account, a user created before the id was kept) otherwise cannot
+// reach RevokeAllCredentials, ListCredentials or SetUserAdmin for that person,
+// because each of those takes a `user_id`.
+//
+// WHO MAY CALL IT is the gateway's policy, as it is for ListCredentials beside
+// it (ADR-0488): AN ATTESTED ADMINISTRATOR ONLY, NEVER THE BOOTSTRAP TOKEN, AND
+// THROTTLED. The gateway refuses every other caller BEFORE IT CALLS THIS RPC,
+// with the refusal any admin route gives, so a non-administrator learns
+// nothing about which usernames exist, not even from the response time. That
+// refusal is the whole enumeration control: an administrator who passes it is
+// told whether a username exists, which is exactly what this verb is for.
+//
+// `external_id` IS NORMALISED AND BLIND-INDEXED EXACTLY AS CreateUser AND
+// Login DO, with the same key and the same normalisation (`trim` then
+// `to_lowercase`), so for any name that passes the two checks below the index
+// is the one CreateUser stored. `iam` sends only the blind index to `iam-db`
+// (yadgar.iamdb.v1.LookupUserRequest); the plaintext stops here. Neither
+// `iam` nor the gateway may log it or record it in telemetry (D72).
+//
+// NOT_FOUND MEANS NO LIVE `iam_user` ROW HAS THIS USERNAME: none at all, or
+// only a soft-deleted one (the predicate Login uses). It is the same NOT_FOUND
+// whichever it is. A user with no password yet (created, never enrolled) IS
+// found: the lookup reads `iam_user` alone, not `iam_password`.
+//
+// NOT_FOUND DOES NOT MEAN THE NAME IS FREE TO CREATE. A soft-deleted row keeps
+// its blind index, so CreateUser with that name still collides on
+// `uq_iam_user_blind_index`.
+//
+// TWO CHECKS, each answering INVALID_ARGUMENT before any store call:
+//   - The 484-byte bound runs on the RAW `external_id`, BEFORE
+//     normalisation, exactly as CreateUser applies it
+//     (CreateUserRequest.external_id; `iam` `service/admin.rs:62` and `:86`).
+//     Lowercasing can grow a name ("İ" and "Ⱥ" go from 2 bytes to 3), so a
+//     bound on the normalised form would refuse names CreateUser stored. Only
+//     the 32-byte blind index leaves `iam`, so nothing depends on the
+//     normalised length.
+//   - The emptiness check runs AFTER normalisation: a name that normalises to
+//     empty (`""`, `"  "`) is refused. CreateUser does not refuse an empty
+//     `external_id`, so a row with an empty stored name can exist. THIS VERB
+//     DELIBERATELY CANNOT REACH IT: an empty name is not a username anyone can
+//     type, and the fail-closed answer is a refusal.
+//
+// A READ: no `Idempotency`, nothing written, and a retry is safe.
+message LookupUserRequest {
+  string external_id = 1;
+
+  // WHO THE GATEWAY BELIEVED WAS CALLING, FOR THE AUDIT RECORD ONLY. This
+  // service cannot verify it and MUST NOT authorise on it. The rule is stated
+  // once, on yadgar.common.v1.UnverifiedActor, rather than restated here.
+  yadgar.common.v1.UnverifiedActor unverified_actor = 2;
+}
+message LookupUserResponse {
+  // `yadgar:user:<uuidv7>`. Always set on OK; the unknown answer is NOT_FOUND,
+  // never an empty id (ADR-0512). NOTHING ELSE about the user is returned: not
+  // the display name, not `is_admin`, not a credential.
+  string user_id = 1;
+}
+
 // Mint the enrolment an admin hands to a person (D73).
 //
 // SEPARATE FROM CreateUser, though the two are normally called together.
@@ -882,11 +943,15 @@ message IssueEnrolmentResponse {
   google.protobuf.Timestamp expires_at = 3;
 }
 
-// D73's BOOTSTRAP TOKEN reaches CreateUser and SetUserAdmin below — create an
-// admin, or promote one — and, since ADR-0655 (amended by ADR-0656), also
-// IssueEnrolment, but ONLY for a target that is an administrator AND holds
-// zero credentials; that predicate is enforced inside `iam-db`'s write, never
-// checked here or at the gateway first. CreateUser and SetUserAdmin stay
+// D73's BOOTSTRAP TOKEN reaches CreateUser and SetUserAdmin below. While
+// `IAM_ADMIN_FROM_TEAM` is false, CreateUser with `is_admin` creates an
+// administrator and SetUserAdmin promotes one. While it is true (ADR-0962),
+// `iam` refuses both of those uses `FAILED_PRECONDITION`, and the bootstrap
+// creates the first administrator through `CreateUserRequest.user_id` instead
+// (ADR-0963 (5)). The token also reaches, since ADR-0655 (amended by
+// ADR-0656), IssueEnrolment, but ONLY for a target that is an administrator
+// AND holds zero credentials; that predicate is enforced inside `iam-db`'s
+// write, never checked here or at the gateway first. CreateUser and SetUserAdmin stay
 // CHECKED AT THE GATEWAY, and there is deliberately no bootstrap RPC on this
 // service: no administrative RPC here carries a credential of any kind,
 // because `iam` is not reachable from outside and the gateway is the one
@@ -1163,8 +1228,8 @@ message CreateUserRequest {
   // `iam` encrypts this before it reaches `iam-db`'s
   // `external_id_ciphertext VARBINARY(512)` and 512 minus the cipher's 12-byte
   // nonce and 16-byte tag is 484. Enforced in `iam` at
-  // `iam/src/service.rs:142` (`MAX_ENCRYPTED_FIELD_BYTES`) and
-  // `iam/src/service.rs:1112` (`check_stored_names`). `display_name` below
+  // `iam/src/service/admin.rs:62` (`MAX_ENCRYPTED_FIELD_BYTES`) and
+  // `iam/src/service/admin.rs:86` (`check_stored_names`). `display_name` below
   // shares the same bound for the same reason.
   string external_id = 2; // how an operator names this person
   string display_name = 3;
@@ -1240,7 +1305,7 @@ message DeclaredTeam {
   // Matches `^[a-z][a-z0-9-]{0,62}$`. Unique within a declaration. A rename is
   // an archive plus a new team.
   string name = 1;
-  // "yadgar:user:<lowercase canonical uuidv7>". The whole member set: members
+  // `yadgar:user:<lowercase canonical uuidv7>`. The whole member set: members
   // not listed are removed. No duplicates.
   repeated string member_user_ids = 2;
 }
@@ -1324,6 +1389,9 @@ service IamService {
   rpc RevokeCredential(RevokeCredentialRequest) returns (RevokeCredentialResponse);
   rpc RevokeAllCredentials(RevokeAllCredentialsRequest) returns (RevokeAllCredentialsResponse);
   rpc ListCredentials(ListCredentialsRequest) returns (ListCredentialsResponse);
+  // Username to `user_id`, for an attested administrator only; see
+  // LookupUserRequest.
+  rpc LookupUser(LookupUserRequest) returns (LookupUserResponse);
   rpc IssueEnrolment(IssueEnrolmentRequest) returns (IssueEnrolmentResponse);
   rpc CreateUser(CreateUserRequest) returns (CreateUserResponse);
   rpc SetUserAdmin(SetUserAdminRequest) returns (SetUserAdminResponse);

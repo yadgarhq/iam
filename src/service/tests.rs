@@ -103,6 +103,11 @@ struct Recorded {
     resolve_credential: Vec<db::ResolveCredentialRequest>,
     /// `SyncTeams`, recorded BEFORE any scripted refusal.
     sync_teams: Vec<db::SyncTeamsRequest>,
+    /// `LookupUser`, recorded BEFORE any scripted refusal, with the
+    /// request-id header each one carried (`None` when it carried none). An
+    /// EMPTY first vector is what says the store was never asked.
+    lookup_user: Vec<db::LookupUserRequest>,
+    lookup_user_request_ids: Vec<Option<String>>,
 }
 
 /// A stand-in for `iam-db`: answers from a fixed script and records the asking.
@@ -199,6 +204,13 @@ struct FakeDb {
     sync_fails: Option<(tonic::Code, &'static str)>,
     /// What `CreateUser` answers as `meta.id`.
     create_user_id: Option<String>,
+    /// What `LookupUser` answers as `user_id`. `Some(id)` answers OK; `None`
+    /// (the default) answers `NOT_FOUND`, as the real store does for an
+    /// unknown name.
+    lookup_user_answer: Option<String>,
+    /// A `(code, message)` to fail `LookupUser` with, instead of the answer
+    /// above.
+    lookup_user_fails: Option<(tonic::Code, &'static str)>,
     recorded: Arc<Mutex<Recorded>>,
 }
 
@@ -523,6 +535,42 @@ impl IamDbService for FakeDb {
             return Err(Status::new(code, message));
         }
         Ok(Response::new(self.sync_answer.clone()))
+    }
+
+    async fn lookup_user(
+        &self,
+        req: Request<db::LookupUserRequest>,
+    ) -> Result<Response<db::LookupUserResponse>, Status> {
+        self.asked(req.metadata());
+        let header = req
+            .metadata()
+            .get("x-yadgar-request-id")
+            .map(|v| v.to_str().unwrap_or_default().to_string());
+        {
+            let mut seen = self.recorded.lock().expect("recorded");
+            seen.lookup_user_request_ids.push(header);
+            seen.lookup_user.push(req.into_inner());
+        }
+        if let Some((code, message)) = self.lookup_user_fails {
+            return Err(Status::new(code, message));
+        }
+        match &self.lookup_user_answer {
+            Some(user_id) => Ok(Response::new(db::LookupUserResponse {
+                user_id: user_id.clone(),
+            })),
+            None => Err(Status::not_found("no live iam_user row")),
+        }
+    }
+
+    // `RotateKeyIdentity` is no `IamService` rpc (yaadgaar #168). The witness
+    // that nothing calls it is `Recorded::calls`: `asked` bumps it before the
+    // panic, and `tonic` turns the panic into a status.
+    async fn rotate_key_identity(
+        &self,
+        req: Request<db::RotateKeyIdentityRequest>,
+    ) -> Result<Response<db::RotateKeyIdentityResponse>, Status> {
+        self.asked(req.metadata());
+        unimplemented!("no IamService handler rotates the key identity")
     }
 
     // The adoption arms (ADR-1085). No RPC of this service reaches them; only
@@ -4766,5 +4814,6 @@ mod epoch;
 mod gate;
 mod gate_transport;
 mod lifetime;
+mod lookup_user;
 mod team_admin;
 mod team_sync;

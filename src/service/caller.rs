@@ -209,6 +209,23 @@ impl Iam {
         self.list_credentials_inner(req, call).await
     }
 
+    /// The `user_id` slot is empty: the user is not known before the answer, and
+    /// the plaintext name must never go there.
+    pub(super) async fn lookup_user_as(
+        &self,
+        caller: Option<&str>,
+        req: Request<LookupUserRequest>,
+    ) -> Result<Response<LookupUserResponse>, Status> {
+        let call = Call::start(
+            SERVICE,
+            "LookupUser",
+            Kind::Read,
+            tel(request_id_of(&req), ""),
+        );
+        let call = admitted(caller, call)?;
+        self.lookup_user_inner(req, call).await
+    }
+
     pub(super) async fn set_user_admin_as(
         &self,
         caller: Option<&str>,
