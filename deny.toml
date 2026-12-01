@@ -53,6 +53,30 @@ multiple-versions = "warn"
 [advisories]
 yanked = "deny"
 
+# RUSTSEC-2026-0620 — "Scalar Multiplication Arithmetic Bug in AVX-512 Backend",
+# in curve25519-dalek 1.1.0 through 5.0.0.
+# ACCEPTED 2026-12-01 by Max's ruling, with the reasoning written down rather
+# than the finding silenced.
+#
+# WHY IT IS NOT REACHABLE HERE:
+#
+# 1. The bug is only in the AVX-512 backend. On curve25519-dalek 4.0.0-4.1.3
+#    that backend is reachable only when the crate is compiled on nightly and
+#    runs on a CPU with avx512ifma and avx512vl.
+# 2. This repo pins stable 1.100.0 in rust-toolchain.toml and sets no backend
+#    cfg or target-feature (no RUSTFLAGS, target-cpu, avx512 or
+#    curve25519_dalek_backend in .cargo/config.toml, the workflows, the Makefile
+#    or build.rs).
+# 3. The crate arrives through async-nats -> nkeys -> ed25519-dalek 2.x ->
+#    curve25519-dalek 4.1.3. The patched version, 5.1.0, cannot be used until
+#    ed25519-dalek moves off ^4, so no lockfile fix exists.
+#
+# REVISIT: when nkeys or ed25519-dalek accepts curve25519-dalek 5, or if the
+# toolchain ever moves to nightly.
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only; 4.x needs nightly for it and this repo pins stable with no backend cfg; patched 5.1.0 is blocked by ed25519-dalek ^4. See the note above." },
+]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
