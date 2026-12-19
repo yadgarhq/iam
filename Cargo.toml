@@ -63,7 +63,7 @@ yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.2.38" }
 
 # The shared instrumentation seam (D67). Pinned by release tag, like every other
 # in-org crate — a branch is a moving target, a published tag is not.
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.2.21", features = ["grpc"] }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.2.22", features = ["grpc"] }
 # THE FACADE, A REAL DEPENDENCY NOW (ledger 1424). `yadgar-lifecycle` owned every
 # gauge this binary published until the invalidation-publishing one: `redial`
 # writes it from the library's own code, so the facade that call needs must be
