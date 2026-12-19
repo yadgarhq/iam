@@ -203,7 +203,7 @@ rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"]
 # another major links a SECOND facade, and then the snapshot is empty while every
 # assertion still passes vacuously. `yadgar-telemetry` pairs the same two
 # versions for the same reason.
-metrics-util = { version = "0.20", features = ["debugging"] }
+metrics-util = { version = "0.21", features = ["debugging"] }
 serde_json = "1"
 # Wraps a `TcpListener` the rig owns into the stream `serve_with_incoming` takes,
 # which is how the same builder the binary uses gets served on a port the test
