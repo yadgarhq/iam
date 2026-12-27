@@ -6,3 +6,8 @@
 # API references, and an import closure brings the latter but not the former.
 yadgar/iam/v1
 yadgar/iamdb/v1
+#
+# yadgar/audit/v1 (audit AU8): iamdb.proto imports it from v10.1.0, and the
+# outbox relay encodes its `AuthEvent` as the payload of each NATS request and
+# decodes `RecordAuthEventResponse` from each reply.
+yadgar/audit/v1

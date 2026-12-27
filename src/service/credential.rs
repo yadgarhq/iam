@@ -351,6 +351,9 @@ impl Iam {
             // `CreateCredential`, `AddTeamMember` and `RemoveTeamMember`.
             unverified_actor: None,
             expected_credential_epoch: None,
+            // NO ROW (audit AU8): an administrator's mint is not a sign-in.
+            // D94 records LOGIN and ENROL only.
+            auth_event: None,
         });
         forward_request_id(&req, &mut create);
 

@@ -38,11 +38,16 @@ impl Iam {
     /// TAKING `call` AS A PARAMETER IS ALSO WHAT KEEPS `observe-coverage` HONEST.
     /// That hook follows same-file calls to find a `Call::start`, but its
     /// `BARE_CALL` pattern excludes an identifier preceded by `.`, so a
-    /// `self.login_inner(…)` hop is invisible to it: opening the `Call` in here
+    /// `self.login_work(…)` hop is invisible to it: opening the `Call` in here
     /// would leave the handler reading as uninstrumented. Opening it in the
     /// handler and passing it down satisfies the check by being true rather than
     /// by an exemption.
-    pub(super) async fn login_inner(
+    ///
+    /// **THE AUTHENTICATION EVENT (audit AU8) IS RECORDED AROUND THIS BODY**,
+    /// by `login_inner` in [`super::audit_event`]: it checks the address first
+    /// and records every refusal but an `iam-db` outage, inside the floor. The
+    /// success row needs nothing more than the draft on the mint below.
+    pub(super) async fn login_work(
         &self,
         req: Request<LoginRequest>,
         call: Call,
@@ -57,7 +62,7 @@ impl Iam {
         // for a request that was never well-formed sends a person to an operator
         // instead of to their own input.
         //
-        // **INSIDE `login_inner` AND NOT IN THE HANDLER**, which is the same
+        // **INSIDE `login_work` AND NOT IN THE HANDLER**, which is the same
         // reason this function exists: the handler is what pays the
         // response-time floor, so a refusal placed above the call to this one
         // would be the fast path the floor exists to close. Here it is floored
@@ -128,6 +133,11 @@ impl Iam {
             unverified_actor: None,
             // ALWAYS SENT; 0 IS A REAL EPOCH. See [`Self::mint_under_epoch`].
             expected_credential_epoch: Some(found.credential_epoch),
+            // ALWAYS SET (audit AU8, D25): iam-db writes the SUCCESS row in the
+            // credential's own transaction, so no credential exists without
+            // its record. Unset would mean "no row". The address was checked
+            // before any iam-db call, and is absent when it failed the check.
+            auth_event: super::audit_event::drafted(AuthKind::Login, &req.get_ref().source_addr),
         });
         forward_request_id(&req, &mut create);
 

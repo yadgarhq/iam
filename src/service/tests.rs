@@ -108,6 +108,14 @@ struct Recorded {
     /// EMPTY first vector is what says the store was never asked.
     lookup_user: Vec<db::LookupUserRequest>,
     lookup_user_request_ids: Vec<Option<String>>,
+    /// `RecordAuthFailure` (audit AU8), recorded BEFORE any scripted refusal,
+    /// with the instant each one ENDED, so a test can see that the write
+    /// finished before the answer went out (inside the floor).
+    record_auth_failure: Vec<db::RecordAuthFailureRequest>,
+    record_ended: Vec<Instant>,
+    /// The order of the sign-in arms reached: `"lookup"`, `"mint"` and
+    /// `"record"`, so "the record came after the mint" is assertable.
+    sequence: Vec<&'static str>,
 }
 
 /// A stand-in for `iam-db`: answers from a fixed script and records the asking.
@@ -211,6 +219,12 @@ struct FakeDb {
     /// A `(code, message)` to fail `LookupUser` with, instead of the answer
     /// above.
     lookup_user_fails: Option<(tonic::Code, &'static str)>,
+    /// A `(code, message)` to fail `GetPasswordHash` with, after recording.
+    lookup_fails: Option<(tonic::Code, &'static str)>,
+    /// How long `RecordAuthFailure` takes, after recording.
+    record_delay: Duration,
+    /// A `(code, message)` to fail `RecordAuthFailure` with, after recording.
+    record_fails: Option<(tonic::Code, &'static str)>,
     recorded: Arc<Mutex<Recorded>>,
 }
 
@@ -291,12 +305,15 @@ impl IamDbService for FakeDb {
         req: Request<db::GetPasswordHashRequest>,
     ) -> Result<Response<db::GetPasswordHashResponse>, Status> {
         self.asked(req.metadata());
-        self.recorded
-            .lock()
-            .expect("recorded")
-            .get_password_hash
-            .push(req.into_inner());
+        {
+            let mut seen = self.recorded.lock().expect("recorded");
+            seen.get_password_hash.push(req.into_inner());
+            seen.sequence.push("lookup");
+        }
         tokio::time::sleep(self.lookup_delay).await;
+        if let Some((code, message)) = self.lookup_fails {
+            return Err(Status::new(code, message));
+        }
         let (user_id, argon2id_hash) = self.password.clone().unwrap_or_default();
         Ok(Response::new(db::GetPasswordHashResponse {
             user_id,
@@ -417,11 +434,11 @@ impl IamDbService for FakeDb {
         req: Request<db::CreateCredentialRequest>,
     ) -> Result<Response<db::CreateCredentialResponse>, Status> {
         self.asked(req.metadata());
-        self.recorded
-            .lock()
-            .expect("recorded")
-            .create_credential
-            .push(req.into_inner());
+        {
+            let mut seen = self.recorded.lock().expect("recorded");
+            seen.create_credential.push(req.into_inner());
+            seen.sequence.push("mint");
+        }
         tokio::time::sleep(self.mint_delay).await;
         if let Some((code, message)) = self.create_credential_fails {
             return Err(Status::new(code, message));
@@ -610,6 +627,49 @@ impl IamDbService for FakeDb {
     ) -> Result<Response<db::SetKeyIdentityResponse>, Status> {
         self.asked(req.metadata());
         unimplemented!("no IamService handler asks the twin about the key identity")
+    }
+
+    // THE OUTBOX (audit AU8). `RecordAuthFailure` records, then answers from
+    // the script. The relay's two arms are reached through `crate::relay`'s
+    // `Outbox` seam in its own tests, never through an `IamService` handler.
+    async fn record_auth_failure(
+        &self,
+        req: Request<db::RecordAuthFailureRequest>,
+    ) -> Result<Response<db::RecordAuthFailureResponse>, Status> {
+        self.asked(req.metadata());
+        {
+            let mut seen = self.recorded.lock().expect("recorded");
+            seen.record_auth_failure.push(req.into_inner());
+            seen.sequence.push("record");
+        }
+        tokio::time::sleep(self.record_delay).await;
+        self.recorded
+            .lock()
+            .expect("recorded")
+            .record_ended
+            .push(Instant::now());
+        if let Some((code, message)) = self.record_fails {
+            return Err(Status::new(code, message));
+        }
+        Ok(Response::new(db::RecordAuthFailureResponse {
+            id: "yadgar:auth-event:01920000-0000-7000-8000-000000000001".into(),
+        }))
+    }
+
+    async fn claim_auth_events(
+        &self,
+        req: Request<db::ClaimAuthEventsRequest>,
+    ) -> Result<Response<db::ClaimAuthEventsResponse>, Status> {
+        self.asked(req.metadata());
+        unimplemented!("no IamService handler claims the outbox")
+    }
+
+    async fn ack_auth_events(
+        &self,
+        req: Request<db::AckAuthEventsRequest>,
+    ) -> Result<Response<db::AckAuthEventsResponse>, Status> {
+        self.asked(req.metadata());
+        unimplemented!("no IamService handler acks the outbox")
     }
 }
 
@@ -822,6 +882,7 @@ fn login(username: &str, password: &str) -> Request<LoginRequest> {
         username: username.into(),
         password: password.into(),
         label: "laptop".into(),
+        source_addr: None,
     })
 }
 
@@ -1178,6 +1239,13 @@ thread_local! {
     static WARNINGS: std::cell::RefCell<Vec<String>> = const {
         std::cell::RefCell::new(Vec::new())
     };
+    /// EVERY event at every level, TRACE included, and every span's fields,
+    /// rendered: the telemetry boundary's capture (audit AU8,
+    /// `service/tests/telemetry_boundary.rs`). The same one global subscriber feeds
+    /// it, for the reason above.
+    static EVERYTHING: std::cell::RefCell<Vec<String>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
 }
 
 /// Renders an event as `LEVEL "message" field=value …`, which is what the
@@ -1205,8 +1273,33 @@ impl tracing::field::Visit for Rendered {
 struct WarnTap;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnTap {
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        _: &tracing::span::Id,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut rendered = Rendered(format!("SPAN {}", attrs.metadata().name()));
+        attrs.record(&mut rendered);
+        EVERYTHING.with(|e| e.borrow_mut().push(rendered.0));
+    }
+
+    fn on_record(
+        &self,
+        _: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut rendered = Rendered("SPAN-RECORD".to_string());
+        values.record(&mut rendered);
+        EVERYTHING.with(|e| e.borrow_mut().push(rendered.0));
+    }
+
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         let level = *event.metadata().level();
+        let mut everything = Rendered(level.to_string());
+        event.record(&mut everything);
+        EVERYTHING.with(|e| e.borrow_mut().push(everything.0));
         // `Level` orders ERROR < WARN < INFO, so this keeps WARN and above.
         if level > tracing::Level::WARN {
             return;
@@ -1239,6 +1332,13 @@ pub(crate) fn warnings_from_here() {
             .expect("nothing else installs a global subscriber in this test binary");
     });
     WARNINGS.with(|w| w.borrow_mut().clear());
+    EVERYTHING.with(|e| e.borrow_mut().clear());
+}
+
+/// Every event and span field this thread has emitted since
+/// [`warnings_from_here`], at every level.
+pub(crate) fn everything() -> Vec<String> {
+    EVERYTHING.with(|e| e.borrow().clone())
 }
 
 /// Everything this thread has warned since [`warnings_from_here`].
@@ -1999,6 +2099,7 @@ fn redeem(secret: &str, password: &str, key: &str) -> Request<RedeemEnrolmentReq
         password: password.into(),
         label: "laptop".into(),
         idempotency: Some(Idempotency { key: key.into() }),
+        source_addr: None,
     })
 }
 
@@ -2567,6 +2668,7 @@ async fn validation_runs_before_the_secret_is_looked_up() {
                 password: String::new(),
                 label: "laptop".into(),
                 idempotency: Some(Idempotency { key: "k1".into() }),
+                source_addr: None,
             }),
         ),
         (
@@ -2576,6 +2678,7 @@ async fn validation_runs_before_the_secret_is_looked_up() {
                 password: "chosen one".into(),
                 label: "laptop".into(),
                 idempotency: None,
+                source_addr: None,
             }),
         ),
         (
@@ -2585,6 +2688,7 @@ async fn validation_runs_before_the_secret_is_looked_up() {
                 password: "chosen one".into(),
                 label: "l".repeat(4096),
                 idempotency: Some(Idempotency { key: "k1".into() }),
+                source_addr: None,
             }),
         ),
     ] {
@@ -4808,6 +4912,7 @@ async fn a_gateway_request_id_reaches_the_record_and_the_twin_unchanged() {
 
 // The caller gate (ADR-0972, ledger 1629): every RPC through the `_as` seam
 // and the trait methods, and the same gate through a real TLS listener.
+mod auth_event;
 mod credentials;
 pub(crate) mod deadline;
 mod epoch;
@@ -4817,3 +4922,4 @@ mod lifetime;
 mod lookup_user;
 mod team_admin;
 mod team_sync;
+mod telemetry_boundary;

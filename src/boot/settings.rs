@@ -1,6 +1,7 @@
 //! The settings `main` hands to `Iam::new` — the response floors, the
 //! credential lifetime and `IAM_ADMIN_FROM_TEAM` — and `KEY_IDENTITY_ADOPT`,
-//! which it hands to the key-identity check. Each is REQUIRED, with no
+//! which it hands to the key-identity check, and the outbox relay's two
+//! settings (audit AU8). Each is REQUIRED, with no
 //! compiled-in default (ADR-0569), and each refusal names its chart key.
 
 use std::time::Duration;
@@ -107,4 +108,16 @@ pub fn key_identity_adopt() -> Result<Adoption, Box<dyn std::error::Error>> {
          the marker on a passed proof and ends the serve on a failed one (ADR-1085)"
     );
     Ok(adoption)
+}
+
+/// The outbox relay's poll interval and request timeout (audit AU8), from
+/// `AUTH_EVENTS_RELAY_POLL_SECONDS` and
+/// `AUTH_EVENTS_RELAY_REQUEST_TIMEOUT_SECONDS`.
+///
+/// REQUIRED, like the rest: no compiled-in default (ADR-0569). The chart
+/// renders both from `authEvents`, which ships 2 and 20.
+pub fn relay_settings() -> Result<crate::relay::Settings, Box<dyn std::error::Error>> {
+    Ok(crate::relay::Settings::from_lookup(|key| {
+        std::env::var(key).ok()
+    })?)
 }

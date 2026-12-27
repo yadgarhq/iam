@@ -386,6 +386,18 @@ impl Invalidator {
         self.client.get().is_some()
     }
 
+    /// The broker connection, once a dial has succeeded. The outbox relay
+    /// (audit AU8, `crate::relay`) sends on this one connection rather than
+    /// dialling a second: one credential, one redial policy (ADR-0893).
+    pub fn broker(&self) -> Option<async_nats::Client> {
+        self.client.get().cloned()
+    }
+
+    /// Whether a broker is configured at all (`NATS_URL` set).
+    pub fn is_configured(&self) -> bool {
+        self.configured
+    }
+
     fn with(configured: bool) -> Self {
         // BEFORE ANYTHING ELSE RETURNS, AND ON EVERY PATH THAT BUILDS ONE
         // (ledger 1424). See [`redial::PUBLISHING`]: a gauge that appeared

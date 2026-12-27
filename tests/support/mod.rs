@@ -153,6 +153,12 @@ pub fn cleartext_env(keys_dir: &Path) -> Vec<(&'static str, String)> {
         ("IAM_ADMIN_FROM_TEAM", "false".to_string()),
         // ADR-1085: required, and the chart carries no default (ADR-0705).
         ("KEY_IDENTITY_ADOPT", "observe".to_string()),
+        // Audit AU8: required, no compiled-in default. The chart's 2 and 20.
+        ("AUTH_EVENTS_RELAY_POLL_SECONDS", "2".to_string()),
+        (
+            "AUTH_EVENTS_RELAY_REQUEST_TIMEOUT_SECONDS",
+            "20".to_string(),
+        ),
     ]
 }
 

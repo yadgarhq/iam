@@ -330,6 +330,28 @@ impl IamDbService for FakeTwin {
             "the key-identity check never calls this arm",
         ))
     }
+
+    // The outbox (audit AU8): the key-identity check never reaches it.
+    async fn record_auth_failure(
+        &self,
+        _: Request<db::RecordAuthFailureRequest>,
+    ) -> Result<Response<db::RecordAuthFailureResponse>, Status> {
+        unimplemented!("the key-identity check never calls this arm")
+    }
+
+    async fn claim_auth_events(
+        &self,
+        _: Request<db::ClaimAuthEventsRequest>,
+    ) -> Result<Response<db::ClaimAuthEventsResponse>, Status> {
+        unimplemented!("the key-identity check never calls this arm")
+    }
+
+    async fn ack_auth_events(
+        &self,
+        _: Request<db::AckAuthEventsRequest>,
+    ) -> Result<Response<db::AckAuthEventsResponse>, Status> {
+        unimplemented!("the key-identity check never calls this arm")
+    }
 }
 
 /// A port nothing is listening on, learned rather than guessed.

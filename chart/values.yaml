@@ -559,6 +559,25 @@ credential:
   # expiry. People re-run `yaadgaar login` when theirs expires.
   lifetimeSeconds: 7776000
 
+# THE AUTHENTICATION-OUTBOX RELAY (audit AU8; D94, ADR-1697, ADR-1698). Every
+# Login and RedeemEnrolment writes one row to iam-db's iam_auth_outbox, and
+# each iam replica relays the rows to `audit` as NATS requests on
+# yadgar.audit.auth.record, deleting a row only after `audit` replies. The relay
+# uses the broker connection under `nats`, and does not run when `nats.url` is
+# empty: the outbox then grows, and iam warns at boot.
+#
+# Both are whole seconds, schema-`required` and typed, with these defaults; the
+# binary refuses to boot without either (ADR-0569).
+authEvents:
+  # How often the relay claims rows, AUTH_EVENTS_RELAY_POLL_SECONDS. 1 to 60.
+  relayPollSeconds: 2
+  # How long one request waits for audit's reply,
+  # AUTH_EVENTS_RELAY_REQUEST_TIMEOUT_SECONDS. 15 to 60: it must stay ABOVE
+  # audit's own auditDb.requestTimeoutSeconds (14 shipped), because audit replies
+  # only after audit-db stores the event. A reply that arrives after the relay
+  # gave up is lost; the row is sent again and audit-db takes it as a replay.
+  relayRequestTimeoutSeconds: 20
+
 # WHERE `is_admin` COMES FROM (team access, ADR-0962, ADR-0963;
 # docs plans/team-access.md §6). Rendered as IAM_ADMIN_FROM_TEAM, "true" or
 # "false"; iam refuses to boot without it.

@@ -1123,7 +1123,8 @@ def test_the_suite_reads_the_chart_this_repository_ships():
 # cover the `required: [enabled]` and the boolean leaf. Any other new type still
 # needs its own ruling and edits this table in the PR.
 # ADR-0847 keeps types out; ADR-0845 puts the TLS switches back; ADR-1006 covers
-# `server.limits`; `iamDb.requestTimeoutSeconds` follows ADR-0925 / ADR-0569.
+# `server.limits`; `iamDb.requestTimeoutSeconds` follows ADR-0925 / ADR-0569;
+# `authEvents` is the audit plan's AU8 ruling (ADR-1697, ADR-1698, ADR-1804).
 
 TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "tls.enabled": {"type": "boolean"},
@@ -1133,6 +1134,8 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "server.limits.maxHeaderListBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576},
     "server.limits.maxConnectionAgeSeconds": {"type": "integer", "minimum": 1, "maximum": 86400},
     "iamDb.requestTimeoutSeconds": {"type": "integer", "minimum": 14, "maximum": 59},
+    "authEvents.relayPollSeconds": {"type": "integer", "minimum": 1, "maximum": 60},
+    "authEvents.relayRequestTimeoutSeconds": {"type": "integer", "minimum": 15, "maximum": 60},
     "iamDb.tls.enabled": {"type": "boolean"},
     "nats.tls.enabled": {"type": "boolean"},
 }
@@ -1142,6 +1145,7 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "server": {"required": ["limits"]},
     "server.limits": {"required": ["maxConcurrentStreams", "keepaliveIntervalSeconds", "keepaliveTimeoutSeconds", "maxHeaderListBytes", "maxConnectionAgeSeconds"]},
     "iamDb": {"required": ["requestTimeoutSeconds"]},
+    "authEvents": {"required": ["relayPollSeconds", "relayRequestTimeoutSeconds"]},
     "iamDb.tls": {"required": ["enabled"]},
     "nats.tls": {"type": "object", "required": ["enabled"]},  # ADR-1138
 }
@@ -1400,3 +1404,75 @@ def test_a_typed_table_missing_an_entry_reddens_the_census() -> None:
 def test_a_block_table_missing_an_entry_reddens_the_census() -> None:
     blocks = {path: node for path, node in BLOCKS_ON_PURPOSE.items() if path != "tls"}
     assert census_failures(schema(), blocks=blocks) != []
+
+
+# ── THE OUTBOX RELAY (audit AU8; ADR-1697, ADR-1698) ─────────────────────────
+#
+# `authEvents.relayPollSeconds` and `authEvents.relayRequestTimeoutSeconds`
+# ship defaults (2, 20) and are typed, bounded and `required`, the shape
+# `iamDb.requestTimeoutSeconds` takes. The binary refuses to boot without
+# either (`relay::Settings`), so the chart refuses to render without either,
+# naming the key.
+
+AUTH_EVENTS_KEYS = {
+    "relayPollSeconds": "AUTH_EVENTS_RELAY_POLL_SECONDS",
+    "relayRequestTimeoutSeconds": "AUTH_EVENTS_RELAY_REQUEST_TIMEOUT_SECONDS",
+}
+
+
+def test_the_relay_settings_are_bounded_required_integers():
+    block = schema()["properties"]["authEvents"]
+    assert block["properties"] == {
+        "relayPollSeconds": {"type": "integer", "minimum": 1, "maximum": 60},
+        "relayRequestTimeoutSeconds": {"type": "integer", "minimum": 15, "maximum": 60},
+    }
+    assert sorted(block["required"]) == sorted(AUTH_EVENTS_KEYS)
+    assert block["additionalProperties"] is False
+    assert chart_values()["authEvents"] == {
+        "relayPollSeconds": 2,
+        "relayRequestTimeoutSeconds": 20,
+    }
+
+
+def test_the_default_render_carries_both_relay_variables():
+    result = render(CHART)
+    assert result.returncode == 0, result.stderr
+    assert env_value(result.stdout, "AUTH_EVENTS_RELAY_POLL_SECONDS") == 'value: "2"'
+    assert env_value(result.stdout, "AUTH_EVENTS_RELAY_REQUEST_TIMEOUT_SECONDS") == 'value: "20"'
+
+
+def test_each_relay_setting_absent_is_refused_naming_it(tmp_path):
+    """`null` on a key `values.yaml` sets DELETES it (helm), so the merged
+    values lack it and the schema's `required` refuses, naming the key."""
+    for key in AUTH_EVENTS_KEYS:
+        overlay = values_file(tmp_path / f"{key}.yaml", {"authEvents": {key: None}})
+        result = render(CHART, "-f", str(overlay))
+        assert result.returncode != 0, f"{key} absent must refuse: {result.stdout[:200]}"
+        assert SCHEMA_WRAPPER in result.stderr, result.stderr
+        assert key in result.stderr, result.stderr
+
+
+def test_a_deleted_relay_block_is_refused_naming_the_key(tmp_path):
+    overlay = values_file(tmp_path / "auth-events-null.yaml", "authEvents: null\n")
+    result = render(CHART, "-f", str(overlay))
+    assert result.returncode != 0, "authEvents: null must refuse rather than render"
+    assert "authEvents.relayPollSeconds must be set" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("relayPollSeconds", 0),
+        ("relayPollSeconds", 61),
+        ("relayPollSeconds", 2.5),
+        ("relayRequestTimeoutSeconds", 14),
+        ("relayRequestTimeoutSeconds", 61),
+        ("relayRequestTimeoutSeconds", "20"),
+    ],
+)
+def test_a_relay_setting_out_of_range_is_refused_naming_it(tmp_path, key, value):
+    overlay = values_file(tmp_path / "out-of-range.yaml", {"authEvents": {key: value}})
+    result = render(CHART, "-f", str(overlay))
+    assert result.returncode != 0, f"{key}={value!r} must refuse"
+    assert SCHEMA_WRAPPER in result.stderr, result.stderr
+    assert key in result.stderr, result.stderr

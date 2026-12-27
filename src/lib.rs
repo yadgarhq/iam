@@ -14,6 +14,8 @@ pub mod boot;
 pub mod crypto;
 pub mod invalidate;
 pub mod key_identity;
+/// The authentication-outbox relay to `audit` (audit AU8).
+pub mod relay;
 /// What this process does when the certificate it read at boot is replaced
 /// underneath it. [`serve`] reads those files once; this notices they changed.
 pub mod rotate;
@@ -34,6 +36,11 @@ pub mod pb {
         pub mod common {
             pub mod v1 {
                 tonic::include_proto!("yadgar.common.v1");
+            }
+        }
+        pub mod audit {
+            pub mod v1 {
+                tonic::include_proto!("yadgar.audit.v1");
             }
         }
         pub mod iam {

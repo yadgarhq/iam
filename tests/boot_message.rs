@@ -369,3 +369,50 @@ fn an_absent_or_misspelt_key_identity_adopt_refuses_to_boot() {
         );
     }
 }
+
+/// Audit AU8: the outbox relay's two settings have no compiled-in default
+/// (ADR-0569). Absent, empty and out of range each refuse the boot, naming the
+/// variable and the chart key.
+#[test]
+fn an_absent_or_out_of_range_relay_setting_refuses_to_boot() {
+    for (variable, key, bad) in [
+        (
+            "AUTH_EVENTS_RELAY_POLL_SECONDS",
+            "authEvents.relayPollSeconds",
+            None,
+        ),
+        (
+            "AUTH_EVENTS_RELAY_POLL_SECONDS",
+            "authEvents.relayPollSeconds",
+            Some(""),
+        ),
+        (
+            "AUTH_EVENTS_RELAY_POLL_SECONDS",
+            "authEvents.relayPollSeconds",
+            Some("0"),
+        ),
+        (
+            "AUTH_EVENTS_RELAY_REQUEST_TIMEOUT_SECONDS",
+            "authEvents.relayRequestTimeoutSeconds",
+            None,
+        ),
+        (
+            "AUTH_EVENTS_RELAY_REQUEST_TIMEOUT_SECONDS",
+            "authEvents.relayRequestTimeoutSeconds",
+            Some("14"),
+        ),
+    ] {
+        let keys_dir = fresh_keys_dir();
+        let mut vars = cleartext_env(&keys_dir);
+        vars.retain(|(k, _)| *k != variable);
+        if let Some(value) = bad {
+            vars.push((variable, value.to_string()));
+        }
+        let (status, stderr) = run_to_exit(&vars);
+        let line = refusal_line(status, &stderr);
+        assert!(
+            line.contains(variable) && line.contains(key),
+            "{variable}={bad:?}: the refusal must name the variable and the chart key: {line}"
+        );
+    }
+}

@@ -3,6 +3,53 @@
 Commands for a human to run, and orderings a human must decide. Nothing here is
 applied automatically.
 
+## The authentication event and the outbox relay (audit AU8; D94, ADR-1697, ADR-1698)
+
+**Not breaking for the render: the two new keys ship defaults.** The chart
+renders `AUTH_EVENTS_RELAY_POLL_SECONDS` (`authEvents.relayPollSeconds`, 2) and
+`AUTH_EVENTS_RELAY_REQUEST_TIMEOUT_SECONDS`
+(`authEvents.relayRequestTimeoutSeconds`, 20). The binary refuses to boot
+without either; the chart refuses to render without either, naming the key.
+
+**Deploy order. This release deploys only after `audit` and `audit-db` run**
+(the P7 gate, yaadgaar #840):
+
+1. `iam-db` v0.15.75 or later (AU7). An older `iam-db` ignores
+   `CreateCredentialRequest.auth_event`, so success rows are lost with no
+   error, and it answers `RecordAuthFailure` and the relay's RPCs
+   `UNIMPLEMENTED` (each counted in `yadgar_auth_event_unrecorded_total`, or
+   logged by the relay).
+2. `platform` with AU3 (yaadgaar #844): user `iam` may publish
+   `yadgar.audit.auth.record` and subscribe to `_INBOX_iam.>`. Against an older
+   broker every relay request is refused, the relay acks nothing, and no row
+   is lost. The relay warns on the first failing poll, then once per 5 minutes
+   with the count of polls; one INFO line marks the recovery.
+3. `audit-db` and `audit` (AU4 to AU6), Synced and Healthy.
+4. This `iam`. From here every `Login` and `RedeemEnrolment` writes one outbox
+   row. With no `audit` responder the relay acks none, and `iam_auth_outbox`
+   grows until `audit` answers; `yadgar_auth_outbox_pending` shows it.
+
+**A failed sign-in now costs one more `iam-db` write** (`RecordAuthFailure`),
+inside the response-time floor. If iam logs "this call took longer than its
+response-time floor" for `Login` or `RedeemEnrolment` after this release, raise
+`login.responseFloorMs` or `redeemEnrolment.responseFloorMs`.
+
+**The relay is off when `nats.url` is empty.** iam then warns at boot that the
+outbox is not relayed, and the outbox grows.
+
+Metrics (P10, yaadgaar #841): `yadgar_auth_outbox_pending` (gauge),
+`yadgar_auth_event_unrecorded_total` and `yadgar_auth_event_addr_dropped_total`
+(counters). The second rising means a failure with no row (D25). The third
+rising is a gateway defect: it sent an address not in `IpAddr` display form.
+
+```bash
+helm template iam chart -f chart/ci/values.yaml | grep -A1 AUTH_EVENTS_RELAY
+kubectl --context kind-yadgar -n yadgar logs deploy/iam | grep -E 'relaying the authentication outbox|stopped this pass early'
+```
+
+Rollback: revert this image and chart. Rows already in `iam_auth_outbox` stay
+there until a release with the relay runs again; nothing deletes them.
+
 ## Key-identity adoption: `KEY_IDENTITY_ADOPT` is required in the binary; the chart defaults it to `observe` (ADR-1085, ADR-1089)
 
 **Breaking for the binary: iam refuses to boot without `KEY_IDENTITY_ADOPT`.**
