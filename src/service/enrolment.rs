@@ -85,7 +85,7 @@ fn validate_redemption(r: &RedeemEnrolmentRequest) -> Result<(), Status> {
 
 impl Iam {
     /// Everything `RedeemEnrolment` actually does, split from the handler for
-    /// the reason [`Self::login_inner`] is split: with the work in its own
+    /// the reason [`Self::login_work`] is split: with the work in its own
     /// function there is one place the elapsed time is read and one place it is
     /// paid, and no `return` in this body can skip either.
     ///
@@ -129,7 +129,7 @@ impl Iam {
     ///    `FAILED_PRECONDITION` with [`PASSWORD_SET_RUN_LOGIN`]: the redemption
     ///    committed, so it is not the single refusal and never says spent or
     ///    expired. Inside the floor, and no oracle.
-    pub(super) async fn redeem_inner(
+    pub(super) async fn redeem_work(
         &self,
         req: Request<RedeemEnrolmentRequest>,
         call: Call,
@@ -217,6 +217,7 @@ impl Iam {
             unverified_actor: None,
             // Step 5 above, through [`Self::mint_under_epoch`].
             expected_credential_epoch: Some(spent.credential_epoch),
+            auth_event: super::audit_event::drafted(AuthKind::Enrol, &req.get_ref().source_addr),
         });
         forward_request_id(&req, &mut create);
 
@@ -249,7 +250,7 @@ impl Iam {
 
     /// Everything that happens BEFORE the presented secret is known good.
     ///
-    /// THE SEAM IS THE ONE [`Self::redeem_inner`] ALREADY NAMES: the comment
+    /// THE SEAM IS THE ONE [`Self::redeem_work`] ALREADY NAMES: the comment
     /// on the spend below says the two `upstream_failed` sites after it "run
     /// only after the secret is confirmed and spent, so their codes report
     /// nothing the caller does not already know". Everything on THIS side of
@@ -259,7 +260,7 @@ impl Iam {
     ///
     /// TAKES AND RETURNS THE `Call` because `Call::fail` and `Call::finish`
     /// consume it: the refusal paths below mark the call failed and the success
-    /// path hands it back for [`Self::redeem_inner`] to finish. Nothing about
+    /// path hands it back for [`Self::redeem_work`] to finish. Nothing about
     /// the order, the statuses or the equalising verifications changes.
     async fn spend_enrolment(
         &self,
@@ -490,8 +491,7 @@ impl Iam {
     }
 }
 
-/// What a replay with a different password gets. NAMED, AND SAFE TO NAME: see
-/// the replay check in [`Iam::redeem_inner`].
+/// What a replay with a different password gets. Safe to name: see [`Iam::redeem_work`].
 fn replay_refused() -> Status {
     Status::invalid_argument(
         "this idempotency key was used with a different password; a replay \

@@ -31,6 +31,9 @@ use crate::upstream::{self, UpstreamTls};
 
 use super::Credentials;
 
+/// The reply-subject prefix of every request iam sends (audit AU3, AU8).
+pub const INBOX_PREFIX: &str = "_INBOX_iam";
+
 /// The one `UpstreamTls` variable the broker hop cannot honour.
 const TLS_DOMAIN: &str = "NATS_TLS_DOMAIN";
 
@@ -180,7 +183,12 @@ pub(super) fn connect_options(
             async_nats::ConnectOptions::with_user_and_password(c.user.clone(), c.password.clone())
         }
         None => async_nats::ConnectOptions::new(),
-    };
+    }
+    // THE INBOX PREFIX AU3's GRANT NAMES (audit AU8). The outbox relay's
+    // requests take their replies on `_INBOX_iam.<nuid>.*`, and the broker lets
+    // user `iam` subscribe to `_INBOX_iam.>` and to nothing else. The default
+    // `_INBOX` would be a permissions violation on the first request.
+    .custom_inbox_prefix(INBOX_PREFIX);
     let Some(tls) = tls else {
         return options.require_tls(false);
     };

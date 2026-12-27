@@ -40,6 +40,7 @@ use yadgar_telemetry::request_id::capped;
 
 use crate::crypto::Keys;
 use crate::invalidate::Invalidator;
+use crate::pb::yadgar::audit::v1::AuthKind;
 use crate::pb::yadgar::common::v1::{Idempotency, SettingScope, SettingValue};
 use crate::pb::yadgar::iam::v1::iam_service_server::IamService;
 use crate::pb::yadgar::iam::v1::*;
@@ -47,6 +48,7 @@ use crate::pb::yadgar::iamdb::v1 as db;
 use crate::pb::yadgar::iamdb::v1::iam_db_service_client::IamDbServiceClient;
 
 mod admin;
+pub mod audit_event;
 pub mod caller;
 mod credential;
 mod enrolment;

@@ -51,12 +51,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".yadgar.telemetry.v1",
             "::yadgar_telemetry::pb::yadgar::telemetry::v1",
         )
-        // All three files: prost generates only for the files it is given, and
+        // All four files: prost generates only for the files it is given, and
         // iam.proto / iamdb.proto merely IMPORTING common.proto does not
-        // produce a module for it.
+        // produce a module for it. `audit.proto` is imported by iamdb.proto
+        // from proto v10.1.0 (audit AU2): the outbox RPCs carry its
+        // `AuthKind` and `AuthEvent`, and the relay encodes `AuthEvent` onto
+        // the broker (audit AU8).
         .compile_protos(
             &[
                 "proto/yadgar/common/v1/common.proto",
+                "proto/yadgar/audit/v1/audit.proto",
                 "proto/yadgar/iam/v1/iam.proto",
                 "proto/yadgar/iamdb/v1/iamdb.proto",
             ],

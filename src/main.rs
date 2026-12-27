@@ -157,6 +157,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let floors = boot::response_floors()?;
     let lifetime = boot::credential_lifetime()?;
     let admin_from_team = boot::admin_from_team()?;
+    yadgar_iam::relay::spawn(
+        boot::relay_settings()?,
+        db.clone(),
+        ceiling,
+        invalidator.clone(),
+    );
 
     let addr: SocketAddr = boot::env_required("LISTEN")?
         .parse()

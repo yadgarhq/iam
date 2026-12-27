@@ -207,6 +207,10 @@ message LoginRequest {
   // `iam/src/service/validate.rs:201` (`check_label`), and a second time at the
   // gateway, `gateway/src/http.rs:100` and `:613`.
   string label = 3;
+  // The address the gateway attributed, or absent (gateway src/source.rs).
+  // Set by the gateway only: iam admits no other caller (ADR-0972). Written
+  // to the audit outbox and NOWHERE ELSE (D72). Never "".
+  optional string source_addr = 4;
 }
 message LoginResponse {
   // Shown once. The store holds only a hash (D72).
@@ -513,6 +517,8 @@ message RedeemEnrolmentRequest {
   // fields above were numbered before this one existed, and moving them is
   // worth less than this change staying one in which nothing was renumbered.
   yadgar.common.v1.Idempotency idempotency = 4;
+  // As LoginRequest.source_addr: the gateway's attributed address, or absent.
+  optional string source_addr = 5;
 }
 message RedeemEnrolmentResponse {
   // Shown once (D72). Issued here rather than by a follow-up Login, so the

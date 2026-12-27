@@ -38,6 +38,7 @@ syntax = "proto3";
 package yadgar.iamdb.v1;
 
 import "google/protobuf/timestamp.proto";
+import "yadgar/audit/v1/audit.proto";
 import "yadgar/common/v1/common.proto";
 import "yadgar/telemetry/v1/telemetry.proto";
 
@@ -671,6 +672,10 @@ message CreateCredentialRequest {
   // mints stay unchecked against a new `iam-db`. An `iam-db` built before it
   // ignores the field, so a new `iam`'s mints are unchecked against it.
   optional uint64 expected_credential_epoch = 7;
+
+  // When set, one outbox row (outcome SUCCESS, self_asserted_user_id =
+  // user_id) is written IN THIS TRANSACTION (D25). Unset: no row.
+  AuthEventDraft auth_event = 8;
 }
 message CreateCredentialResponse {
   string credential_id = 1;
@@ -1996,6 +2001,36 @@ message RotateKeyIdentityResponse {
   uint32 rows_rewritten = 1;
 }
 
+// What iam knows of an authentication event before iam-db records it.
+message AuthEventDraft {
+  yadgar.audit.v1.AuthKind kind = 1;
+  optional string source_addr = 2;
+}
+
+message RecordAuthFailureRequest {
+  AuthEventDraft draft = 1;
+}
+message RecordAuthFailureResponse {
+  string id = 1;
+}
+
+message ClaimAuthEventsRequest {
+  uint32 limit = 1; // 1..500
+  uint32 lease_seconds = 2; // 1..300
+}
+message ClaimAuthEventsResponse {
+  string claim_id = 1;
+  repeated yadgar.audit.v1.AuthEvent events = 2; // in outbox order
+  uint64 pending = 3; // rows in the outbox after this claim
+}
+message AckAuthEventsRequest {
+  string claim_id = 1;
+  repeated string ids = 2;
+}
+message AckAuthEventsResponse {
+  uint32 deleted = 1;
+}
+
 service IamDbService {
   rpc ResolveCredential(ResolveCredentialRequest) returns (ResolveCredentialResponse);
   rpc GetPasswordHash(GetPasswordHashRequest) returns (GetPasswordHashResponse);
@@ -2025,4 +2060,9 @@ service IamDbService {
   // `FAILED_PRECONDITION`, nothing written. Omitting `administrators` archives
   // it, which the same count refuses.
   rpc SyncTeams(SyncTeamsRequest) returns (SyncTeamsResponse);
+  // The authentication outbox (D94, ADR-1697, ADR-1698). iam relays; iam-db
+  // never connects to the broker.
+  rpc RecordAuthFailure(RecordAuthFailureRequest) returns (RecordAuthFailureResponse);
+  rpc ClaimAuthEvents(ClaimAuthEventsRequest) returns (ClaimAuthEventsResponse);
+  rpc AckAuthEvents(AckAuthEventsRequest) returns (AckAuthEventsResponse);
 }
