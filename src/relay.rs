@@ -11,8 +11,10 @@
 //!
 //! **ONE PASS STOPS AT THE FIRST SEND WITH NO VALID REPLY**, and also once
 //! half the lease has passed, then acks what answered. The rest of the claim
-//! returns after the lease. Without the first stop a refused event would be
-//! skipped and the rows after it sent out of order. Without the second, 100
+//! returns after the lease. Order holds within one pass only: the next pass
+//! claims the next unleased rows while the leased ones wait. Without the first
+//! stop a refused event would be skipped and the rows after it sent out of
+//! order inside the pass. Without the second, 100
 //! events at a 20 s timeout outlast the lease, every replica claims the same
 //! rows again, and none ever acks.
 //!
@@ -26,6 +28,7 @@
 //! relay logs counts and reasons only.
 
 use std::future::Future;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use prost::Message as _;
@@ -51,6 +54,10 @@ pub const LEASE: Duration = Duration::from_secs(120); // ADR-0569-EXCEPTION(CB):
 
 /// How many rows one claim takes.
 pub const CLAIM_LIMIT: u32 = 100; // ADR-0569-EXCEPTION(CB): the audit plan's claim size, a contract constant of the relay.
+
+/// How often a failing run may WARN again after its first WARN. The passes in
+/// between log at `debug`; the pending gauge is the continuous signal.
+pub const WARN_EVERY: Duration = Duration::from_secs(300); // ADR-0569-EXCEPTION(CB): the audit plan's relay warning window, a contract constant of the relay.
 
 /// `authEvents.relayPollSeconds`: how often the relay claims.
 pub const POLL_ENV: &str = "AUTH_EVENTS_RELAY_POLL_SECONDS";
@@ -219,12 +226,52 @@ pub struct Passed {
     pub stop: Stop,
 }
 
+/// What a failing pass does with its log line.
+enum Verdict {
+    /// WARN, with the passes since the last WARN (this one included).
+    Warn(u32),
+    /// `debug`: a WARN was written within [`WARN_EVERY`].
+    Quiet,
+}
+
+/// Rate limit for one failure state: WARN on the first pass of a run, then at
+/// most once per [`WARN_EVERY`].
+#[derive(Default)]
+struct Limiter {
+    last_warn: Option<Instant>,
+    since_warn: u32,
+}
+
+impl Limiter {
+    fn failed(&mut self) -> Verdict {
+        self.since_warn = self.since_warn.saturating_add(1);
+        match self.last_warn {
+            Some(at) if at.elapsed() < WARN_EVERY => Verdict::Quiet,
+            _ => {
+                self.last_warn = Some(Instant::now());
+                Verdict::Warn(std::mem::take(&mut self.since_warn))
+            }
+        }
+    }
+
+    /// End the run. `true` when it had written a WARN, so one INFO is due.
+    fn recovered(&mut self) -> bool {
+        let warned = self.last_warn.take().is_some();
+        self.since_warn = 0;
+        warned
+    }
+}
+
 /// The relay loop: one per replica.
 pub struct Relay<O> {
     outbox: O,
     invalidator: Invalidator,
     timeout: Duration,
     lease: Duration,
+    /// Passes that stopped early.
+    stopping: Mutex<Limiter>,
+    /// Passes with no broker connection.
+    unconnected: Mutex<Limiter>,
 }
 
 impl<O: Outbox> Relay<O> {
@@ -234,6 +281,8 @@ impl<O: Outbox> Relay<O> {
             invalidator,
             timeout,
             lease: LEASE,
+            stopping: Mutex::default(),
+            unconnected: Mutex::default(),
         }
     }
 
@@ -251,12 +300,22 @@ impl<O: Outbox> Relay<O> {
     /// answered. `None` when nothing was claimed.
     pub async fn pass(&self) -> Option<Passed> {
         let Some(client) = self.invalidator.broker() else {
-            tracing::warn!(
-                "the broker is not connected yet: the authentication outbox is not relayed \
-                 this poll"
-            );
+            let verdict = self.unconnected.lock().expect("limiter").failed();
+            match verdict {
+                Verdict::Warn(passes) => tracing::warn!(
+                    passes,
+                    "the broker is not connected yet: the authentication outbox is not relayed"
+                ),
+                Verdict::Quiet => tracing::debug!(
+                    "the broker is not connected yet: the authentication outbox is not relayed \
+                     this poll"
+                ),
+            }
             return None;
         };
+        if self.unconnected.lock().expect("limiter").recovered() {
+            tracing::info!("the broker is connected: the authentication outbox is relayed again");
+        }
         let claim = match self.outbox.claim(CLAIM_LIMIT, self.lease).await {
             Ok(claim) => claim,
             Err(failed) => {
@@ -281,13 +340,29 @@ impl<O: Outbox> Relay<O> {
                 );
             }
         }
-        if stop != Stop::Drained {
-            tracing::warn!(
-                claimed,
-                acked,
-                reason = stop.reason(),
-                "the relay stopped this pass early; the rest of the claim returns after the lease"
-            );
+        if stop == Stop::Drained {
+            if self.stopping.lock().expect("limiter").recovered() {
+                tracing::info!(claimed, acked, "the relay drained its claim again");
+            }
+        } else {
+            let verdict = self.stopping.lock().expect("limiter").failed();
+            match verdict {
+                Verdict::Warn(passes) => tracing::warn!(
+                    claimed,
+                    acked,
+                    passes,
+                    reason = stop.reason(),
+                    "the relay stopped this pass early; the rest of the claim returns after the \
+                     lease"
+                ),
+                Verdict::Quiet => tracing::debug!(
+                    claimed,
+                    acked,
+                    reason = stop.reason(),
+                    "the relay stopped this pass early; the rest of the claim returns after the \
+                     lease"
+                ),
+            }
         }
         Some(Passed {
             claimed,

@@ -499,6 +499,42 @@ async fn no_responder_acks_nothing_and_claims_again() {
     assert!(stub.acks().is_empty());
 }
 
+/// A run of failing passes warns once, not on every poll; the first pass that
+/// drains after it writes one INFO line (the review of #230).
+///
+/// MUTATION THAT REDDENS: the limiter removed, so every pass warns.
+#[tokio::test]
+async fn a_failing_run_warns_once_and_recovery_logs_once() {
+    let broker = Broker::start();
+    let invalidator = broker.iam().await;
+    warnings_from_here();
+    let stub = Stub::claiming(claim_of(three(), 3));
+    let relay = relay_of(&stub, invalidator);
+    for _ in 0..5 {
+        assert_eq!(relay.pass().await.expect("a pass").stop, Stop::NoResponders);
+    }
+    let early = |w: &String| w.contains("stopped this pass early");
+    assert_eq!(
+        warnings().iter().filter(|w| early(w)).count(),
+        1,
+        "{:?}",
+        warnings()
+    );
+    let infos = |lines: Vec<String>| {
+        lines
+            .into_iter()
+            .filter(|l| l.starts_with("INFO") && l.contains("drained its claim again"))
+            .count()
+    };
+    assert_eq!(infos(everything()), 0);
+
+    let _seen = responder(&broker, |_| Answer::Echo).await;
+    assert_eq!(relay.pass().await.expect("a pass").stop, Stop::Drained);
+    assert_eq!(infos(everything()), 1, "{:?}", everything());
+    assert_eq!(relay.pass().await.expect("a pass").stop, Stop::Drained);
+    assert_eq!(infos(everything()), 1, "recovery logs once");
+}
+
 /// A reply naming another id does not ack the event.
 #[tokio::test]
 async fn a_reply_with_another_id_is_not_acked() {
