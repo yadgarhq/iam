@@ -57,7 +57,7 @@ pub const CLAIM_LIMIT: u32 = 100; // ADR-0569-EXCEPTION(CB): the audit plan's cl
 
 /// How often a failing run may WARN again after its first WARN. The passes in
 /// between log at `debug`; the pending gauge is the continuous signal.
-pub const WARN_EVERY: Duration = Duration::from_secs(300); // ADR-0569-EXCEPTION(CB): the audit plan's relay warning window, a contract constant of the relay.
+pub const WARN_EVERY: Duration = Duration::from_secs(300); // ADR-0569-EXCEPTION(CB): the relay warning window the review of #230 set, a contract constant of the relay.
 
 /// `authEvents.relayPollSeconds`: how often the relay claims.
 pub const POLL_ENV: &str = "AUTH_EVENTS_RELAY_POLL_SECONDS";
@@ -226,6 +226,16 @@ pub struct Passed {
     pub stop: Stop,
 }
 
+/// WARN or `debug` by the limiter's [`Verdict`]; the WARN carries `passes`.
+macro_rules! limited {
+    ($verdict:expr, $($line:tt)+) => {
+        match $verdict {
+            Verdict::Warn(passes) => tracing::warn!(passes, $($line)+),
+            Verdict::Quiet => tracing::debug!($($line)+),
+        }
+    };
+}
+
 /// What a failing pass does with its log line.
 enum Verdict {
     /// WARN, with the passes since the last WARN (this one included).
@@ -244,11 +254,16 @@ struct Limiter {
 
 impl Limiter {
     fn failed(&mut self) -> Verdict {
+        self.failed_at(Instant::now())
+    }
+
+    /// [`Self::failed`] on a given clock, so a test needs no sleep.
+    fn failed_at(&mut self, now: Instant) -> Verdict {
         self.since_warn = self.since_warn.saturating_add(1);
         match self.last_warn {
-            Some(at) if at.elapsed() < WARN_EVERY => Verdict::Quiet,
+            Some(at) if now.saturating_duration_since(at) < WARN_EVERY => Verdict::Quiet,
             _ => {
-                self.last_warn = Some(Instant::now());
+                self.last_warn = Some(now);
                 Verdict::Warn(std::mem::take(&mut self.since_warn))
             }
         }
@@ -262,6 +277,16 @@ impl Limiter {
     }
 }
 
+/// [`Limiter::failed`] under its lock.
+fn note_failure(limiter: &Mutex<Limiter>) -> Verdict {
+    limiter.lock().expect("limiter").failed()
+}
+
+/// [`Limiter::recovered`] under its lock.
+fn note_recovery(limiter: &Mutex<Limiter>) -> bool {
+    limiter.lock().expect("limiter").recovered()
+}
+
 /// The relay loop: one per replica.
 pub struct Relay<O> {
     outbox: O,
@@ -272,6 +297,10 @@ pub struct Relay<O> {
     stopping: Mutex<Limiter>,
     /// Passes with no broker connection.
     unconnected: Mutex<Limiter>,
+    /// Failed `ClaimAuthEvents` calls (iam-db down or too old).
+    claiming: Mutex<Limiter>,
+    /// Failed `AckAuthEvents` calls.
+    acking: Mutex<Limiter>,
 }
 
 impl<O: Outbox> Relay<O> {
@@ -283,6 +312,8 @@ impl<O: Outbox> Relay<O> {
             lease: LEASE,
             stopping: Mutex::default(),
             unconnected: Mutex::default(),
+            claiming: Mutex::default(),
+            acking: Mutex::default(),
         }
     }
 
@@ -297,78 +328,77 @@ impl<O: Outbox> Relay<O> {
     }
 
     /// One claim, its requests in outbox order, and one ack of the ids that
-    /// answered. `None` when nothing was claimed.
+    /// answered. `None` when no broker is connected or the claim failed.
+    ///
+    /// **EACH FAILURE STATE HAS ITS OWN [`Limiter`]**: a run of failing polls
+    /// WARNs once, then once per [`WARN_EVERY`], and its end logs one INFO.
     pub async fn pass(&self) -> Option<Passed> {
         let Some(client) = self.invalidator.broker() else {
-            let verdict = self.unconnected.lock().expect("limiter").failed();
-            match verdict {
-                Verdict::Warn(passes) => tracing::warn!(
-                    passes,
-                    "the broker is not connected yet: the authentication outbox is not relayed"
-                ),
-                Verdict::Quiet => tracing::debug!(
-                    "the broker is not connected yet: the authentication outbox is not relayed \
-                     this poll"
-                ),
-            }
+            limited!(
+                note_failure(&self.unconnected),
+                "the broker is not connected yet: the authentication outbox is not relayed"
+            );
             return None;
         };
-        if self.unconnected.lock().expect("limiter").recovered() {
+        if note_recovery(&self.unconnected) {
             tracing::info!("the broker is connected: the authentication outbox is relayed again");
         }
         let claim = match self.outbox.claim(CLAIM_LIMIT, self.lease).await {
             Ok(claim) => claim,
             Err(failed) => {
-                tracing::warn!(
+                limited!(
+                    note_failure(&self.claiming),
                     code = ?failed.code(),
-                    "ClaimAuthEvents failed: the authentication outbox is not relayed this poll"
+                    "ClaimAuthEvents failed: the authentication outbox is not relayed"
                 );
                 return None;
             }
         };
+        if note_recovery(&self.claiming) {
+            tracing::info!("ClaimAuthEvents answers again: the authentication outbox is relayed");
+        }
         metrics::gauge!(PENDING).set(claim.pending as f64);
         let claimed = claim.events.len();
         let (answered, stop) = self.send_in_order(&client, claim.events).await;
         let acked = answered.len();
         if !answered.is_empty() {
-            if let Err(failed) = self.outbox.ack(claim.claim_id, answered).await {
-                tracing::warn!(
+            match self.outbox.ack(claim.claim_id, answered).await {
+                Ok(_) if note_recovery(&self.acking) => {
+                    tracing::info!("AckAuthEvents answers again");
+                }
+                Ok(_) => {}
+                Err(failed) => limited!(
+                    note_failure(&self.acking),
                     code = ?failed.code(),
                     acked,
                     "AckAuthEvents failed: the answered rows return after the lease and are \
                      sent again; audit-db takes them as replays"
-                );
-            }
-        }
-        if stop == Stop::Drained {
-            if self.stopping.lock().expect("limiter").recovered() {
-                tracing::info!(claimed, acked, "the relay drained its claim again");
-            }
-        } else {
-            let verdict = self.stopping.lock().expect("limiter").failed();
-            match verdict {
-                Verdict::Warn(passes) => tracing::warn!(
-                    claimed,
-                    acked,
-                    passes,
-                    reason = stop.reason(),
-                    "the relay stopped this pass early; the rest of the claim returns after the \
-                     lease"
-                ),
-                Verdict::Quiet => tracing::debug!(
-                    claimed,
-                    acked,
-                    reason = stop.reason(),
-                    "the relay stopped this pass early; the rest of the claim returns after the \
-                     lease"
                 ),
             }
         }
+        self.note_stop(claimed, acked, stop);
         Some(Passed {
             claimed,
             acked,
             stop,
         })
+    }
+
+    /// Log how the pass ended. **AN EMPTY CLAIM ENDS NO RUN**: after a pass
+    /// that stopped early, the leased rows only wait, so the next polls claim
+    /// nothing while `audit` may still be down.
+    fn note_stop(&self, claimed: usize, acked: usize, stop: Stop) {
+        if stop != Stop::Drained {
+            limited!(
+                note_failure(&self.stopping),
+                claimed,
+                acked,
+                reason = stop.reason(),
+                "the relay stopped this pass early; the rest of the claim returns after the lease"
+            );
+        } else if claimed > 0 && note_recovery(&self.stopping) {
+            tracing::info!(claimed, acked, "the relay drained its claim again");
+        }
     }
 
     /// Send each event in order. Stop at the first one with no valid reply,

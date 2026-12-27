@@ -13,6 +13,7 @@
 //! It FAILS rather than skips without a container runtime, and every
 //! container is removed on drop, a panic included.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -337,11 +338,34 @@ async fn responder(
     seen
 }
 
+/// Wait until `audit`'s responder answers on this iam connection.
+///
+/// **A RESPONDER STARTED AFTER THE IAM CONNECTION IS NOT AT ONCE VISIBLE TO
+/// IT**: measured on a loaded host, the first request after [`responder`]
+/// returned still got no responders now and then (in 3 of 4 full runs). The
+/// probe is an empty event, so only an `Echo` responder fits.
+async fn until_answered(invalidator: &Invalidator) {
+    let client = invalidator.broker().expect("a connected broker");
+    let deadline = Instant::now() + READY;
+    while client
+        .request(SUBJECT, AuthEvent::default().encode_to_vec().into())
+        .await
+        .is_err()
+    {
+        assert!(Instant::now() < deadline, "the responder never answered");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The scripted `iam-db` outbox. Every claim answers the same rows: nothing
-/// is acked away in the stub.
+/// is acked away in the stub. A [`Stub::scripted`] stub answers its queue
+/// first, one entry a claim; [`Stub::failing_acks`] answers the next acks with
+/// those codes.
 #[derive(Default)]
 struct Script {
     claim: Mutex<Option<db::ClaimAuthEventsResponse>>,
+    queue: Mutex<VecDeque<Result<db::ClaimAuthEventsResponse, tonic::Code>>>,
+    ack_fails: Mutex<VecDeque<tonic::Code>>,
     claimed: Mutex<Vec<(u32, Duration)>>,
     acks: Mutex<Vec<(String, Vec<String>)>>,
 }
@@ -354,6 +378,19 @@ impl Stub {
         let stub = Self::default();
         *stub.0.claim.lock().unwrap() = Some(claim);
         stub
+    }
+
+    fn scripted(
+        queue: impl IntoIterator<Item = Result<db::ClaimAuthEventsResponse, tonic::Code>>,
+    ) -> Self {
+        let stub = Self::default();
+        stub.0.queue.lock().unwrap().extend(queue);
+        stub
+    }
+
+    fn failing_acks(self, codes: impl IntoIterator<Item = tonic::Code>) -> Self {
+        self.0.ack_fails.lock().unwrap().extend(codes);
+        self
     }
 
     fn claims(&self) -> usize {
@@ -372,12 +409,18 @@ impl Outbox for Stub {
         lease: Duration,
     ) -> Result<db::ClaimAuthEventsResponse, Status> {
         self.0.claimed.lock().unwrap().push((limit, lease));
+        if let Some(next) = self.0.queue.lock().unwrap().pop_front() {
+            return next.map_err(|code| Status::new(code, "scripted"));
+        }
         Ok(self.0.claim.lock().unwrap().clone().unwrap_or_default())
     }
 
     async fn ack(&self, claim_id: String, ids: Vec<String>) -> Result<u32, Status> {
         let n = ids.len() as u32;
         self.0.acks.lock().unwrap().push((claim_id, ids));
+        if let Some(code) = self.0.ack_fails.lock().unwrap().pop_front() {
+            return Err(Status::new(code, "scripted"));
+        }
         Ok(n)
     }
 }
@@ -509,7 +552,7 @@ async fn a_failing_run_warns_once_and_recovery_logs_once() {
     let invalidator = broker.iam().await;
     warnings_from_here();
     let stub = Stub::claiming(claim_of(three(), 3));
-    let relay = relay_of(&stub, invalidator);
+    let relay = relay_of(&stub, invalidator.clone());
     for _ in 0..5 {
         assert_eq!(relay.pass().await.expect("a pass").stop, Stop::NoResponders);
     }
@@ -529,10 +572,187 @@ async fn a_failing_run_warns_once_and_recovery_logs_once() {
     assert_eq!(infos(everything()), 0);
 
     let _seen = responder(&broker, |_| Answer::Echo).await;
+    until_answered(&invalidator).await;
     assert_eq!(relay.pass().await.expect("a pass").stop, Stop::Drained);
     assert_eq!(infos(everything()), 1, "{:?}", everything());
     assert_eq!(relay.pass().await.expect("a pass").stop, Stop::Drained);
     assert_eq!(infos(everything()), 1, "recovery logs once");
+}
+
+/// Lines at `level` whose text holds `needle`, in this thread since
+/// [`warnings_from_here`].
+fn lines_at(level: &str, needle: &str) -> usize {
+    everything()
+        .iter()
+        .filter(|l| l.starts_with(level) && l.contains(needle))
+        .count()
+}
+
+/// The limiter on its own clock: WARN at the first failure, quiet inside the
+/// window, WARN with the pass count once the window has passed, and a fresh
+/// run after a recovery. A recovery with no WARN before it is not one.
+///
+/// MUTATIONS THAT REDDEN: the count not reset on a WARN; a recovery that
+/// reports a run it did not warn about.
+#[test]
+fn the_limiter_warns_once_a_window_and_counts_the_passes() {
+    let t0 = Instant::now();
+    let mut limiter = Limiter::default();
+    assert!(!limiter.recovered(), "no run, so no recovery");
+    assert!(matches!(limiter.failed_at(t0), Verdict::Warn(1)));
+    assert!(matches!(
+        limiter.failed_at(t0 + Duration::from_secs(1)),
+        Verdict::Quiet
+    ));
+    assert!(matches!(
+        limiter.failed_at(t0 + Duration::from_secs(2)),
+        Verdict::Quiet
+    ));
+    assert!(matches!(
+        limiter.failed_at(t0 + WARN_EVERY),
+        Verdict::Warn(3)
+    ));
+    assert!(matches!(
+        limiter.failed_at(t0 + WARN_EVERY + Duration::from_secs(1)),
+        Verdict::Quiet
+    ));
+    assert!(limiter.recovered());
+    assert!(!limiter.recovered(), "recovery logs once");
+    assert!(matches!(
+        limiter.failed_at(t0 + WARN_EVERY),
+        Verdict::Warn(1)
+    ));
+    // A clock read before the last WARN does not panic and stays quiet.
+    assert!(matches!(limiter.failed_at(t0), Verdict::Quiet));
+}
+
+/// An empty claim between failing passes is no recovery: the leased rows
+/// only wait. Only a pass that drains a claim with rows in it ends the run.
+///
+/// MUTATION THAT REDDENS: an empty claim counted as a drained one.
+#[tokio::test]
+async fn an_empty_claim_does_not_end_a_failing_run() {
+    let broker = Broker::start();
+    let invalidator = broker.iam().await;
+    warnings_from_here();
+    let rows = || Ok(claim_of(three(), 3));
+    let empty = || Ok(claim_of(vec![], 3));
+    let stub = Stub::scripted([rows(), empty(), empty(), rows(), empty(), rows()]);
+    let relay = relay_of(&stub, invalidator.clone());
+    for _ in 0..5 {
+        relay.pass().await;
+    }
+    assert_eq!(
+        lines_at("WARN", "stopped this pass early"),
+        1,
+        "{:?}",
+        warnings()
+    );
+    assert_eq!(
+        lines_at("INFO", "drained its claim again"),
+        0,
+        "{:?}",
+        warnings()
+    );
+
+    let _seen = responder(&broker, |_| Answer::Echo).await;
+    until_answered(&invalidator).await;
+    assert_eq!(relay.pass().await.expect("a pass").stop, Stop::Drained);
+    assert_eq!(
+        lines_at("INFO", "drained its claim again"),
+        1,
+        "{:?}",
+        warnings()
+    );
+}
+
+/// `iam-db` down: a failing `ClaimAuthEvents` warns once, not on every poll,
+/// and the first claim that answers writes one INFO line.
+///
+/// MUTATION THAT REDDENS: the claim limiter removed, so every poll warns.
+#[tokio::test]
+async fn a_failing_claim_warns_once_and_recovery_logs_once() {
+    let broker = Broker::start();
+    let invalidator = broker.iam().await;
+    warnings_from_here();
+    let down = || Err(tonic::Code::Unavailable);
+    let stub = Stub::scripted([down(), down(), down(), down(), down()]);
+    let relay = relay_of(&stub, invalidator);
+    for _ in 0..5 {
+        assert_eq!(relay.pass().await, None);
+    }
+    assert_eq!(
+        lines_at("WARN", "ClaimAuthEvents failed"),
+        1,
+        "{:?}",
+        warnings()
+    );
+    assert_eq!(lines_at("INFO", "ClaimAuthEvents answers again"), 0);
+
+    relay.pass().await;
+    relay.pass().await;
+    assert_eq!(stub.claims(), 7);
+    assert_eq!(
+        lines_at("INFO", "ClaimAuthEvents answers again"),
+        1,
+        "{:?}",
+        warnings()
+    );
+}
+
+/// A failing `AckAuthEvents` warns once over a run of passes, and the first
+/// ack that answers writes one INFO line.
+///
+/// MUTATION THAT REDDENS: the ack limiter removed, so every pass warns.
+#[tokio::test]
+async fn a_failing_ack_warns_once_and_recovery_logs_once() {
+    let broker = Broker::start();
+    let invalidator = broker.iam().await;
+    let _seen = responder(&broker, |_| Answer::Echo).await;
+    until_answered(&invalidator).await;
+    warnings_from_here();
+    let stub = Stub::claiming(claim_of(three(), 3)).failing_acks([tonic::Code::Unavailable; 4]);
+    let relay = relay_of(&stub, invalidator);
+    for _ in 0..4 {
+        assert_eq!(relay.pass().await.expect("a pass").stop, Stop::Drained);
+    }
+    assert_eq!(
+        lines_at("WARN", "AckAuthEvents failed"),
+        1,
+        "{:?}",
+        warnings()
+    );
+    assert_eq!(lines_at("INFO", "AckAuthEvents answers again"), 0);
+
+    relay.pass().await;
+    relay.pass().await;
+    assert_eq!(
+        lines_at("INFO", "AckAuthEvents answers again"),
+        1,
+        "{:?}",
+        warnings()
+    );
+}
+
+/// No broker connection: the first pass warns, the next ones log at debug.
+///
+/// MUTATION THAT REDDENS: the connection limiter removed.
+#[tokio::test]
+async fn an_unconnected_broker_warns_once() {
+    let invalidator = Invalidator::connect(None, None, None).await;
+    warnings_from_here();
+    let stub = Stub::claiming(claim_of(three(), 3));
+    let relay = relay_of(&stub, invalidator);
+    for _ in 0..5 {
+        assert_eq!(relay.pass().await, None);
+    }
+    assert_eq!(
+        lines_at("WARN", "broker is not connected yet"),
+        1,
+        "{:?}",
+        warnings()
+    );
+    assert_eq!(stub.claims(), 0, "no claim without a broker");
 }
 
 /// A reply naming another id does not ack the event.

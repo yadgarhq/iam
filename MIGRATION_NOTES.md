@@ -21,8 +21,9 @@ without either; the chart refuses to render without either, naming the key.
    logged by the relay).
 2. `platform` with AU3 (yaadgaar #844): user `iam` may publish
    `yadgar.audit.auth.record` and subscribe to `_INBOX_iam.>`. Against an older
-   broker every relay request is refused, the relay acks nothing and warns
-   every poll, and no row is lost.
+   broker every relay request is refused, the relay acks nothing, and no row
+   is lost. The relay warns on the first failing poll, then once per 5 minutes
+   with the count of polls; one INFO line marks the recovery.
 3. `audit-db` and `audit` (AU4 to AU6), Synced and Healthy.
 4. This `iam`. From here every `Login` and `RedeemEnrolment` writes one outbox
    row. With no `audit` responder the relay acks none, and `iam_auth_outbox`
