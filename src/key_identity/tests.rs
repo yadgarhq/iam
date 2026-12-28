@@ -354,12 +354,29 @@ impl IamDbService for FakeTwin {
     }
 }
 
-/// A port nothing is listening on, learned rather than guessed.
-fn free_port() -> std::net::SocketAddr {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = l.local_addr().expect("addr");
-    drop(l);
-    addr
+/// A loopback listener on a port the kernel picked, already listening, and
+/// its address.
+///
+/// **THE LISTENER IS HELD, NOT DROPPED AND BOUND AGAIN.** The old `free_port`
+/// dropped its socket and the server bound the address later, in a spawned
+/// task. In that gap any other socket on the host could take the port, the
+/// server's bind failed, `let _ =` swallowed it, and the test failed at
+/// "connect to the fake twin" (yaadgaar 1282, 1318). Serving the socket that is
+/// already listening leaves no gap.
+///
+/// **TCP_NODELAY IS SET BY HAND.** `Server::serve(addr)` builds its own
+/// `TcpIncoming` and applies the builder's `tcp_nodelay(true)` to it.
+/// `serve_with_incoming` applies none of the builder's socket options, so a bare
+/// listener leaves Nagle on. The extra real latency per round trip lets a paused
+/// clock auto-advance past the call deadline while the socket is idle, and the
+/// paused-clock adopt tests then see 206 calls, not 41.
+fn loopback() -> (std::net::SocketAddr, tonic::transport::server::TcpIncoming) {
+    let incoming =
+        tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().expect("addr"))
+            .expect("bind a loopback port")
+            .with_nodelay(Some(true));
+    let addr = incoming.local_addr().expect("addr");
+    (addr, incoming)
 }
 
 /// Serve `script`, and return a client to it plus the log of what it was asked.
@@ -379,22 +396,14 @@ async fn twin_channel(script: Script) -> (Channel, Arc<Mutex<Asked>>) {
         script,
         asked: asked.clone(),
     };
-    let addr = free_port();
+    let (addr, incoming) = loopback();
     tokio::spawn(async move {
         let _ = tonic::transport::Server::builder()
             .add_service(IamDbServiceServer::new(fake))
-            .serve(addr)
+            .serve_with_incoming(incoming)
             .await;
     });
 
-    // Poll for the listener rather than sleeping a guessed interval, which on a
-    // loaded machine is both slow and flaky.
-    for _ in 0..500 {
-        if tokio::net::TcpStream::connect(addr).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
     let channel = Endpoint::from_shared(format!("http://{addr}"))
         .expect("endpoint")
         .connect()
@@ -1372,3 +1381,18 @@ async fn new_arms_an_empty_store_is_recorded_and_reaches_neither() {
 }
 
 mod adopt;
+
+/// A port [`loopback`] returned cannot be taken by another socket while the
+/// twin is up, which is the gap the old `free_port` left (yaadgaar 1318).
+///
+/// MUTATION THAT REDDENS: a `loopback` that drops its listener and returns only
+/// the address, as `free_port` did.
+#[tokio::test]
+async fn a_twin_port_cannot_be_taken_by_another_socket() {
+    let (addr, _incoming) = loopback();
+    let squat = std::net::TcpListener::bind(addr);
+    assert_eq!(
+        squat.expect_err("the port is held").kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+}
