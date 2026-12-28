@@ -693,24 +693,26 @@ fn free_port() -> std::net::SocketAddr {
 /// fake twin" (yaadgaar 1282). Serving the socket that is already listening
 /// leaves no gap, and a connect succeeds from the moment this returns: the
 /// kernel queues it on the backlog before the server task first runs.
-async fn loopback() -> (
-    std::net::SocketAddr,
-    tokio_stream::wrappers::TcpListenerStream,
-) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("addr");
-    (
-        addr,
-        tokio_stream::wrappers::TcpListenerStream::new(listener),
-    )
+///
+/// **TCP_NODELAY IS SET BY HAND.** `Server::serve(addr)` builds its own
+/// `TcpIncoming` and applies the builder's `tcp_nodelay(true)` to it. tonic 0.14
+/// `serve_with_incoming` applies none of the builder's socket options, so a bare
+/// listener leaves Nagle on. The extra real latency per round trip lets a paused
+/// clock auto-advance past a deadline while the socket is idle. The same
+/// `loopback` in `key_identity/tests.rs` hit this (iam#237: 206 calls, not 41).
+fn loopback() -> (std::net::SocketAddr, tonic::transport::server::TcpIncoming) {
+    let incoming =
+        tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().expect("addr"))
+            .expect("bind a loopback port")
+            .with_nodelay(Some(true));
+    let addr = incoming.local_addr().expect("addr");
+    (addr, incoming)
 }
 
 /// Serve `fake`, and return a `Channel` to it plus the log of what it was asked.
 async fn twin(fake: FakeDb) -> (Channel, Arc<Mutex<Recorded>>) {
     let recorded = fake.recorded.clone();
-    let (addr, incoming) = loopback().await;
+    let (addr, incoming) = loopback();
     tokio::spawn(async move {
         let _ = tonic::transport::Server::builder()
             .add_service(IamDbServiceServer::new(fake))
