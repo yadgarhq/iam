@@ -405,14 +405,54 @@ async fn a_redemption_mint_cut_off_answers_as_a_different_password_replay() {
     assert_eq!(seen(answered), seen(refused));
 }
 
-/// THROUGH A SERVED `iam`: a real tonic server behind the gate, called by a
-/// gateway-leaf client that sets its own deadline. tonic's server drops the
-/// handler at that deadline, so this is what a caller can actually observe.
+/// The caller's own deadline ran out before any answer reached it.
 ///
-/// For every deadline, a RIGHT password either signs in (it had the time) or
-/// is refused with exactly the code a WRONG password gets at the same
-/// deadline. The deadlines sit below the floor, around it, and around the
+/// tonic's `TimeoutExpired`, as `CANCELLED` with its own text, raised by the
+/// client's timer or by the server's, at or after `budget`. `iam` never
+/// writes this answer, so it carries nothing `iam` found: only that no answer
+/// came in time, which the caller can read off its own clock.
+fn expired(refused: &Status, elapsed: Duration, budget: Duration) -> bool {
+    refused.code() == tonic::Code::Cancelled
+        && refused.message() == tonic::TimeoutExpired(()).to_string()
+        && elapsed >= budget
+}
+
+/// THROUGH A SERVED `iam`: a real tonic server behind the gate, called by a
+/// gateway-leaf client that sets its own deadline. tonic drops the call at
+/// that deadline, so this is what a caller can actually observe.
+///
+/// For every deadline, a RIGHT password either signs in, or `iam` refuses it
+/// with exactly the code `iam` gives a WRONG password, or the caller's own
+/// deadline ran out first ([`expired`]). The same holds for the wrong
+/// password. The deadlines sit below the floor, around it, and around the
 /// floor plus the slow mint.
+///
+/// **EACH ATTEMPT IS JUDGED ON ITS OWN, AND NOT AGAINST ITS TWIN'S OUTCOME**
+/// (yaadgaar 1282). This test used to run the two attempts under
+/// `tokio::join!` and require the same code from both. At 2.3 s on a loaded
+/// host it read `Cancelled` for the right password and `Unauthenticated` for
+/// the wrong one. The two attempts do not have the same slack, by design:
+///
+/// - The wrong password answers at the 2 s floor, 300 ms before the deadline.
+/// - The right password's mint is cut at the deadline minus
+///   `yadgar_dial::DEADLINE_MARGIN` (50 ms). `iam` then has those 50 ms, less
+///   the request's transit, to get its refusal to the caller before the
+///   caller's timer fires. A host that does not run the process for 50 ms
+///   decides the outcome.
+///
+/// That `Cancelled` is not an oracle the floor misses. It comes only when the
+/// work runs past the floor (here a 3 s mint against a 2 s floor), and then
+/// the TIME already differs (2.25 s against 2 s) whatever the status says.
+/// `hold_until_floor` documents that a floor closes only the fast side, and
+/// warns. What `iam` does promise is in `cut_off`: its OWN answer to a cut-off
+/// call is the wrong password's. So that is what is compared, and an expiry
+/// must be tonic's, at or after the deadline.
+///
+/// **THE MASKING PATH MUST BE SEEN AT LEAST ONCE.** Without that the test
+/// passes for an `iam` that never answers a cut-off call at all, and lets
+/// every one expire. A host that steals the 50 ms on one try rarely steals it
+/// again, so the masking deadline is tried again, a bounded number of times,
+/// until `iam` answers one. Every try is judged by the same rule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn through_a_served_iam_a_short_deadline_never_tells_a_right_password_from_a_wrong_one() {
     use super::gate_transport::{leaf, pki, serve_iam_with, SERVED_NAME};
@@ -421,6 +461,9 @@ async fn through_a_served_iam_a_short_deadline_never_tells_a_right_password_from
 
     let floor = Duration::from_secs(2);
     let mint = Duration::from_secs(3);
+    // After the floor and before the mint ends: the cut lands on the mint,
+    // and `iam` answers by itself, if it gets its 50 ms.
+    let masking = Duration::from_millis(2_300);
     let password = fixture_password();
     let (iam, _rec, _inv) = iam_with_floor(
         FakeDb {
@@ -445,6 +488,7 @@ async fn through_a_served_iam_a_short_deadline_never_tells_a_right_password_from
         .await
         .expect("connect to the served iam");
 
+    // One attempt, alone: its answer and how long the caller waited for it.
     let attempt = |pw: String, budget: Duration| {
         let mut client = IamServiceClient::new(channel.clone());
         async move {
@@ -455,38 +499,68 @@ async fn through_a_served_iam_a_short_deadline_never_tells_a_right_password_from
                 source_addr: None,
             });
             req.set_timeout(budget);
-            tokio::time::timeout(budget + WEDGED, client.login(req))
+            let started = Instant::now();
+            let answered = tokio::time::timeout(budget + WEDGED, client.login(req))
                 .await
                 .expect("the caller's own deadline ends every call")
-                .map(drop)
-                .map_err(|s| s.code())
+                .map(drop);
+            (answered, started.elapsed())
         }
     };
+
+    // What `iam` itself answers a wrong password, with time to spare.
+    let (reference, _) = attempt(fixture_password(), Duration::from_secs(7)).await;
+    let wrong = reference
+        .expect_err("a wrong password never signs in")
+        .code();
+    assert_ne!(
+        wrong,
+        tonic::Code::Cancelled,
+        "the reference refusal must be iam's own answer, not an expiry"
+    );
+
+    // Judge one answer. `true` when `iam` itself refused a right password,
+    // which is the masking path.
+    let judge =
+        |right: bool, budget: Duration, (answered, elapsed): (Result<(), Status>, Duration)| {
+            let who = if right { "a right" } else { "a wrong" };
+            match answered {
+                Ok(()) => {
+                    assert!(right, "a wrong password signed in at {budget:?}");
+                    false
+                }
+                Err(refused) if expired(&refused, elapsed, budget) => false,
+                Err(refused) => {
+                    assert_eq!(
+                        refused.code(),
+                        wrong,
+                        "at {budget:?} iam answered {who} password {refused:?} after \
+                     {elapsed:?}; it answers a wrong one {wrong:?}"
+                    );
+                    right
+                }
+            }
+        };
 
     let mut masked = 0;
     for millis in [500, 1_900, 2_300, 3_400, 7_000] {
         let budget = Duration::from_millis(millis);
-        let (right, wrong) = tokio::join!(
-            attempt(password.clone(), budget),
-            attempt(fixture_password(), budget)
-        );
-        let wrong = wrong.expect_err("a wrong password never signs in");
-        match right {
-            Ok(()) => {}
-            Err(code) => {
-                assert_eq!(
-                    code, wrong,
-                    "at {budget:?} a right password got {code:?} and a wrong one {wrong:?}"
-                );
-                if code == tonic::Code::Unauthenticated {
-                    masked += 1;
-                }
-            }
+        if judge(true, budget, attempt(password.clone(), budget).await) {
+            masked += 1;
+        }
+        judge(false, budget, attempt(fixture_password(), budget).await);
+    }
+    for _ in 0..5 {
+        if masked > 0 {
+            break;
+        }
+        if judge(true, masking, attempt(password.clone(), masking).await) {
+            masked += 1;
         }
     }
     assert!(
         masked > 0,
-        "no deadline cut a right password's mint off after the floor, so the \
-         masking path was never exercised"
+        "iam never itself refused a right password whose mint was cut off after \
+         the floor, so the masking path was never exercised"
     );
 }

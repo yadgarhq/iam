@@ -305,19 +305,15 @@ async fn red_15_a_store_without_sync_teams_answers_unimplemented_and_nobody_is_e
         ..Default::default()
     };
     let rec = fake.recorded.clone();
-    let addr = free_port();
+    // `loopback`, for the reason `twin` gives: a port freed and bound again
+    // can be taken in between.
+    let (addr, incoming) = loopback().await;
     tokio::spawn(async move {
         let _ = tonic::transport::Server::builder()
             .add_service(StoreWithoutSyncTeams(IamDbServiceServer::new(fake)))
-            .serve(addr)
+            .serve_with_incoming(incoming)
             .await;
     });
-    for _ in 0..200 {
-        if tokio::net::TcpStream::connect(addr).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
     let channel = Endpoint::from_shared(format!("http://{addr}"))
         .expect("endpoint")
         .connect()

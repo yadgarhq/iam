@@ -681,25 +681,42 @@ fn free_port() -> std::net::SocketAddr {
     addr
 }
 
+/// A loopback listener on a port the kernel picked, already listening, and
+/// its address.
+///
+/// **THE LISTENER IS HELD, NOT DROPPED AND BOUND AGAIN.** [`free_port`] drops
+/// its socket and the server binds the address later, in a spawned task. In
+/// that gap any other socket on the host can take the port: a concurrent
+/// test's listener, or the ephemeral source port of an outgoing connect. The
+/// server's bind then fails, `let _ =` swallows the error, the poll below it
+/// gave up after 2 s without a word, and the test failed at "connect to the
+/// fake twin" (yaadgaar 1282). Serving the socket that is already listening
+/// leaves no gap, and a connect succeeds from the moment this returns: the
+/// kernel queues it on the backlog before the server task first runs.
+async fn loopback() -> (
+    std::net::SocketAddr,
+    tokio_stream::wrappers::TcpListenerStream,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a loopback port");
+    let addr = listener.local_addr().expect("addr");
+    (
+        addr,
+        tokio_stream::wrappers::TcpListenerStream::new(listener),
+    )
+}
+
 /// Serve `fake`, and return a `Channel` to it plus the log of what it was asked.
 async fn twin(fake: FakeDb) -> (Channel, Arc<Mutex<Recorded>>) {
     let recorded = fake.recorded.clone();
-    let addr = free_port();
+    let (addr, incoming) = loopback().await;
     tokio::spawn(async move {
         let _ = tonic::transport::Server::builder()
             .add_service(IamDbServiceServer::new(fake))
-            .serve(addr)
+            .serve_with_incoming(incoming)
             .await;
     });
-
-    // Poll for the listener rather than sleeping a guessed interval: a fixed
-    // sleep is either slow or flaky, and on a loaded machine it is both.
-    for _ in 0..200 {
-        if tokio::net::TcpStream::connect(addr).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 
     let channel = Endpoint::from_shared(format!("http://{addr}"))
         .expect("endpoint")
