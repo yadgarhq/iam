@@ -543,12 +543,59 @@ async fn through_a_served_iam_a_short_deadline_never_tells_a_right_password_from
         };
 
     let mut masked = 0;
+    // How often `iam` itself answered a wrong password at the masking deadline.
+    let mut heard_wrong = 0;
     for millis in [500, 1_900, 2_300, 3_400, 7_000] {
         let budget = Duration::from_millis(millis);
-        if judge(true, budget, attempt(password.clone(), budget).await) {
+        let right = attempt(password.clone(), budget).await;
+        let other = attempt(fixture_password(), budget).await;
+
+        // WHERE THE SLACK MAKES AN OUTCOME CERTAIN, THAT OUTCOME IS REQUIRED.
+        // `judge` alone accepts an expiry from either password at every
+        // deadline, and that leaves the REVERSE oracle open: a wrong password
+        // that expires while `iam` answers the right one. A slow refusal path
+        // (2.1 s more, before the floor is paid) passed it.
+        let expired_at = |(answered, elapsed): &(Result<(), Status>, Duration)| matches!(answered, Err(s) if expired(s, *elapsed, budget));
+        match millis {
+            // Below the floor: `iam` holds every answer to 2 s, so the caller's
+            // deadline ends both.
+            500 | 1_900 => {
+                assert!(
+                    expired_at(&right),
+                    "at {budget:?} a right password got {right:?}"
+                );
+                assert!(
+                    expired_at(&other),
+                    "at {budget:?} a wrong password got {other:?}"
+                );
+            }
+            // The wrong password answers at the floor: 1.4 s and 5 s to spare.
+            // `iam` must answer it, and with the reference code.
+            3_400 | 7_000 => assert!(
+                matches!(&other.0, Err(s) if s.code() == wrong && !expired_at(&other)),
+                "at {budget:?} iam must answer a wrong password {wrong:?}: {other:?}"
+            ),
+            // 2.3 s is not pinned on one try: 300 ms of slack is not certain on
+            // a loaded host. It is required at least once, below.
+            _ => {
+                if !expired_at(&other) {
+                    heard_wrong += 1;
+                }
+            }
+        }
+        // The lookup, the verification and the 3 s mint take about 3.3 s in a
+        // debug build: 7 s always signs in.
+        if millis == 7_000 {
+            assert!(
+                right.0.is_ok(),
+                "at {budget:?} a right password got {right:?}"
+            );
+        }
+
+        if judge(true, budget, right) {
             masked += 1;
         }
-        judge(false, budget, attempt(fixture_password(), budget).await);
+        judge(false, budget, other);
     }
     for _ in 0..5 {
         if masked > 0 {
@@ -558,6 +605,27 @@ async fn through_a_served_iam_a_short_deadline_never_tells_a_right_password_from
             masked += 1;
         }
     }
+    // THE REVERSE ORACLE, AND THE SAME RULE AS THE MASKING PATH. At the
+    // masking deadline `iam` answers a right password itself, 50 ms before the
+    // caller gives up. A wrong password must be answered there too, or a wrong
+    // path slower than the floor (between 2.3 s and 3.4 s) shows as an expiry
+    // only a wrong password gets. One try has 300 ms of slack, so it is tried
+    // again, a bounded number of times, until `iam` answers one.
+    for _ in 0..5 {
+        if heard_wrong > 0 {
+            break;
+        }
+        let other = attempt(fixture_password(), masking).await;
+        if !matches!(&other.0, Err(s) if expired(s, other.1, masking)) {
+            heard_wrong += 1;
+        }
+        judge(false, masking, other);
+    }
+    assert!(
+        heard_wrong > 0,
+        "iam never itself answered a wrong password at {masking:?}, where it \
+         answers a right one: the wrong path is slower than the floor"
+    );
     assert!(
         masked > 0,
         "iam never itself refused a right password whose mint was cut off after \
