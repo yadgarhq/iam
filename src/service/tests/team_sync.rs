@@ -307,7 +307,7 @@ async fn red_15_a_store_without_sync_teams_answers_unimplemented_and_nobody_is_e
     let rec = fake.recorded.clone();
     // `loopback`, for the reason `twin` gives: a port freed and bound again
     // can be taken in between.
-    let (addr, incoming) = loopback().await;
+    let (addr, incoming) = loopback();
     tokio::spawn(async move {
         let _ = tonic::transport::Server::builder()
             .add_service(StoreWithoutSyncTeams(IamDbServiceServer::new(fake)))
