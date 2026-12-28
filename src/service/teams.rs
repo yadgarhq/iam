@@ -300,3 +300,31 @@ impl Iam {
         self.admin_from_team
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The seeder's `scope.request_id` is capped at `seeder_tel`, its one read
+    /// point. `Call` and the `CallRecord` builder cap again downstream, so the
+    /// record cannot tell this cap from theirs; the `Scope` that `seeder_tel`
+    /// returns, which also feeds the `rpc` span's `request_id` field, can.
+    /// An id of 255 ASCII characters then multi-byte ones puts a multi-byte
+    /// character at the cut: the result is 256 characters, then `...`.
+    #[test]
+    fn seeder_tel_caps_an_over_long_scope_request_id() {
+        let long = format!("{}{}", "a".repeat(255), "é".repeat(50));
+        let req = Request::new(SyncTeamsRequest {
+            scope: Some(Scope {
+                user_id: "yadgar:system:seeder".into(),
+                request_id: long,
+                ..Default::default()
+            }),
+            teams: vec![],
+        });
+
+        let scope = seeder_tel(&req);
+
+        assert_eq!(scope.request_id, format!("{}é...", "a".repeat(255)));
+    }
+}
