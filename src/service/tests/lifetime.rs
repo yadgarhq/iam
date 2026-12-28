@@ -140,10 +140,35 @@ fn a_non_integer_lifetime_is_refused() {
 
 #[tokio::test]
 async fn valid_for_seconds_is_the_remaining_life_when_under_300() {
-    let got = resolved_valid_for(Some(in_seconds(120))).await;
+    // THE BOUNDS ARE MEASURED, NOT GUESSED (yaadgaar 1282). The old literal,
+    // `118..=120`, left about one second for building the twin and the
+    // resolve, and a loaded host took longer: it read 116. `iam` reads its
+    // clock somewhere between `before` and `after`, so the remaining life it
+    // saw lies between these two, however long that took.
+    //
+    // UPPER: never more than the life left at `before`, and so never more
+    // than the life left when `iam` looked. That is "the cache must not
+    // outlive the credential". The expiry sits 0.9 s past a whole second, so
+    // rounding UP, or reporting one second more, breaks it whenever the call
+    // takes under 0.9 s.
+    //
+    // LOWER: no less than the life left at `after`, rounded down. That is
+    // "the remaining life", and not any smaller number that is also safe.
+    let before = SystemTime::now();
+    let expires = before + Duration::from_millis(120_900);
+    let got = resolved_valid_for(Some(prost_types::Timestamp::from(expires))).await;
+    let after = SystemTime::now();
+
+    let left_at = |t: SystemTime| expires.duration_since(t).expect("not yet expired");
+    let most = left_at(before).as_secs_f64();
+    let least = left_at(after).as_secs() as i64;
     assert!(
-        (118..=120).contains(&got),
-        "the cache must not outlive the credential: {got}"
+        got as f64 <= most,
+        "the cache must not outlive the credential: {got} s, with at most {most:.3} s left"
+    );
+    assert!(
+        got >= least,
+        "the cache is the remaining life: {got} s, with at least {least} s left"
     );
 }
 
