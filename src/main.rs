@@ -324,9 +324,11 @@ async fn serve_and_drain(
     let signals = shutdown().map_err(|e| {
         format!("the SIGTERM and SIGINT handlers could not be installed: {e}. Refusing to start: a server that cannot hear SIGTERM cannot drain, and Kubernetes ends every pod with one")
     })?;
+    // BOUND BEFORE THE LINE IS LOGGED (yaadgaar #1389): see `bind`.
+    let listener = bind(addr).await?;
     announce(addr, listen_tls, &watch_inputs, &schedule);
 
-    let (serving, ask_to_stop) = spawn_serving(server, addr, iam);
+    let (serving, ask_to_stop) = spawn_serving(server, listener, iam);
 
     // WHAT ENDS THE SERVE, and nothing else does. THREE ARMS NOW, and only one
     // of them makes the exit non-zero — which is why the select lives in the
@@ -400,6 +402,21 @@ fn announce(
     );
 }
 
+/// BOUND BEFORE THE LINE IS LOGGED, so "iam listening" is true when a reader
+/// sees it: a client (or a test) that connects the moment it reads the line
+/// must not be refused (yaadgaar #1389, the race write#14 fixed). The server
+/// task only ACCEPTS on this listener. A bind failure (the address held by
+/// another process) is named here, with the wording the server's own error used
+/// to carry.
+async fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener, String> {
+    tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+        format!(
+            "the gRPC server on LISTEN={addr} stopped with an error: {}",
+            boot::refusal(&e)
+        )
+    })
+}
+
 /// Spawn the gRPC server with a oneshot as its shutdown future, and hand back
 /// the task and the sender that asks it to stop.
 ///
@@ -408,7 +425,7 @@ fn announce(
 /// `serve_and_drain`, where its comment explains it.
 fn spawn_serving(
     mut server: Server,
-    addr: SocketAddr,
+    listener: tokio::net::TcpListener,
     iam: Iam,
 ) -> (
     tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
@@ -425,13 +442,16 @@ fn spawn_serving(
     let serving = tokio::spawn(
         server
             .add_service(IamServiceServer::new(iam))
-            // ONE DRAIN PATH, TWO REASONS TO TAKE IT. `serve_with_shutdown` stops
-            // accepting and lets in-flight calls finish, so the rotation exit
-            // gets the same drain a signal does rather than a second mechanism
-            // beside it.
-            .serve_with_shutdown(addr, async {
-                let _ = stop_requested.await;
-            }),
+            // ONE DRAIN PATH, TWO REASONS TO TAKE IT. `serve_with_incoming_shutdown`
+            // stops accepting and lets in-flight calls finish, so the rotation
+            // exit gets the same drain a signal does rather than a second
+            // mechanism beside it.
+            .serve_with_incoming_shutdown(
+                tokio_stream::wrappers::TcpListenerStream::new(listener),
+                async {
+                    let _ = stop_requested.await;
+                },
+            ),
     );
     (serving, ask_to_stop)
 }
