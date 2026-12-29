@@ -52,7 +52,10 @@ mod support;
 
 use std::os::unix::process::ExitStatusExt;
 
-use support::{cleartext_env, describe, fresh_keys_dir, Booted, FIXTURE, MARGIN, POLL, SPLAY_MAX};
+use support::{
+    cleartext_env, describe, fresh_keys_dir, Booted, BOOT_DEADLINE, FIXTURE, MARGIN, POLL,
+    SPLAY_MAX,
+};
 use yadgar_lifecycle::DRAIN_BUDGET;
 
 /// Case (i): kubelet's SIGTERM ends the process with 0.
@@ -160,10 +163,14 @@ fn a_bound_listen_port_is_printed_as_its_sentence() {
     vars.push(("LISTEN", addr.to_string()));
 
     let mut iam = Booted::start(&vars);
-    // The boot's own work (the Argon2id dummy hash) is not under test: the MARGIN
-    // clock starts at the "listening" line, which is logged before the bind.
-    iam.wait_until_listening();
-    let status = iam.wait_for_exit("on its own after the occupied port failed to bind", MARGIN);
+    // The listener is bound BEFORE "iam listening" is logged (see
+    // `serve_and_drain`), so a failed bind exits without ever logging it. The
+    // exit wait therefore spans the boot's own work (the Argon2id dummy hash)
+    // as well as the bind.
+    let status = iam.wait_for_exit(
+        "on its own after the occupied port failed to bind",
+        BOOT_DEADLINE,
+    );
     drop(holder);
 
     assert!(
@@ -171,6 +178,10 @@ fn a_bound_listen_port_is_printed_as_its_sentence() {
         "a server that could never bind must exit non-zero: {status:?}"
     );
     let stderr = iam.seen().join("\n");
+    assert!(
+        !stderr.contains("\"iam listening\""),
+        "a failed bind must not log that the server is listening: {stderr}"
+    );
     let line = iam
         .seen()
         .iter()
@@ -190,4 +201,36 @@ fn a_bound_listen_port_is_printed_as_its_sentence() {
         line.contains("Address already in use"),
         "the sentence must carry the bind failure's cause, not stop at `transport error`: {line}"
     );
+}
+
+/// THE LINE MEANS THE PORT IS BOUND (yaadgaar #1389, the race write#14 fixed).
+/// `iam listening` used to be logged before the server task was spawned, so a
+/// client that connected the moment it read the line could get
+/// `ConnectionRefused`. The race is narrow, so one boot proves little: boot
+/// repeatedly and connect with NO retry each time.
+#[test]
+fn the_listening_line_is_never_logged_before_the_port_accepts_a_connection() {
+    let keys_dir = fresh_keys_dir();
+    for round in 0..25 {
+        let listen = {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+            probe
+                .local_addr()
+                .expect("a bound port has an address")
+                .to_string()
+        };
+        let mut vars = cleartext_env(&keys_dir);
+        vars.retain(|(k, _)| *k != "LISTEN");
+        vars.push(("LISTEN", listen.clone()));
+        let mut iam = Booted::start(&vars);
+        iam.wait_until_listening();
+        // CLOSED BEFORE SIGTERM: an open connection holds the drain for its
+        // whole budget, and 25 rounds of that is minutes.
+        let connected = std::net::TcpStream::connect(&listen).map(drop);
+        iam.terminate();
+        iam.wait_for_exit("after SIGTERM", DRAIN_BUDGET + MARGIN);
+        connected.unwrap_or_else(|e| {
+            panic!("round {round}: the line was logged but {listen} refused: {e}")
+        });
+    }
 }

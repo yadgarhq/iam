@@ -85,6 +85,7 @@ prost-types = "0.14"
 # feature disappears and the error lands on a line nobody edited.
 tokio = { version = "1", features = [
   "macros",
+  "net",
   "rt-multi-thread",
   "signal",
   "sync",
@@ -93,6 +94,9 @@ tokio = { version = "1", features = [
 http = "1"
 thiserror = "2"
 tracing = "0.1"
+# `TcpListenerStream`: the listener is bound BEFORE the "iam listening" line
+# (src/main.rs) and handed to the server. Already in the lock file by way of tonic.
+tokio-stream = { version = "0.1", features = ["net"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # The identity module's own primitives (D72): encrypting personal data at rest,
@@ -205,10 +209,6 @@ rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"]
 # versions for the same reason.
 metrics-util = { version = "0.21", features = ["debugging"] }
 serde_json = "1"
-# Wraps a `TcpListener` the rig owns into the stream `serve_with_incoming` takes,
-# which is how the same builder the binary uses gets served on a port the test
-# chose. Dev-only, so the shipped tree is unchanged.
-tokio-stream = { version = "0.1", features = ["net"] }
 
 [lints.rust]
 unsafe_code = "forbid"
