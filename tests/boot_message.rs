@@ -418,7 +418,7 @@ fn an_absent_or_out_of_range_relay_setting_refuses_to_boot() {
     }
 }
 
-/// yaadgaar #1486 (ADR-0591): the rotation schedule's refusal keeps its cause
+/// yaadgaar #1486 (ledger 590, 733): the rotation schedule's refusal keeps its cause
 /// out of `Display` (it is the `source`), so the binary must walk the chain. A
 /// poll interval of `60s` is refused naming the knob AND the parse reason,
 /// which prints exactly once.

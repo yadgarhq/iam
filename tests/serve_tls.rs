@@ -675,7 +675,7 @@ async fn a_certificate_and_a_key_that_do_not_match_are_an_error() {
 /// reason is its `#[source]`, tonic's `transport error`, and one more hop below
 /// that, `rustls::Error`'s `keys may not be consistent`. The lifecycle crate
 /// keeps the source rather than flattening it, so the BINARY's one flattener
-/// (ADR-0591) renders it — `boot::refusal`, which `boot::listener` calls on the
+/// (ledger 590, 733) renders it — `boot::refusal`, which `boot::listener` calls on the
 /// builder's error. This case asserts that walk reaches the reason;
 /// `tests/boot_message.rs` asserts the binary prints it.
 ///
