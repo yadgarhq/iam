@@ -201,7 +201,7 @@ pub fn env_required(key: &str) -> Result<String, String> {
 }
 
 /// The `iam-db` boot refusal, flattened through the estate's one error-chain
-/// walker (ledger 733, ledger 740, ADR-0591) instead of a second copy.
+/// walker (ledger 590, 733, 740) instead of a second copy.
 ///
 /// **TWO `to_string()` SITES IN THIS FILE TAKE IT.** The listener's builder
 /// is the second (B-U5): `serve::builder` returns lifecycle's
