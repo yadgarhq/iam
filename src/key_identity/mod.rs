@@ -65,6 +65,7 @@ use crate::pb::yadgar::iamdb::v1::iam_db_service_client::IamDbServiceClient;
 
 mod adopt;
 mod retry;
+pub mod rotate;
 mod stop;
 
 pub use adopt::{Adoption, ADOPT_CHART_KEY, ADOPT_ENV, EVIDENCE_CAP};

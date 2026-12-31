@@ -1331,8 +1331,16 @@ message DeclaredTeam {
 //   match `^[a-z][a-z0-9-]{0,62}$`, a `name` declared twice, a member id that
 //   is not "yadgar:user:" + a lowercase canonical uuidv7, or a member declared
 //   twice in one team. A MALFORMED id refuses the WHOLE sync; a well-formed id
-//   with no `iam_user` row is NOT a refusal: it is skipped and listed in
-//   `unknown_member_user_ids` (or stored pending, see that response).
+//   with no `iam_user` row, other than the system user's below, is NOT a
+//   refusal: it is skipped and listed in `unknown_member_user_ids` (or stored
+//   pending, see that response).
+// - `INVALID_ARGUMENT` for a member id, in any team, `administrators`
+//   included, equal to `yadgar:user:01938a6e-2c00-7000-8000-000000000001`,
+//   the system user that owns seeded rows (ADR-1623). It refuses the WHOLE
+//   sync, and it is the one well-formed id that is refused rather than
+//   skipped or stored pending. The message is
+//   `teams[<name>].member_user_ids[<index>] names the system user that owns
+//   seeded rows (ADR-1623); it cannot log in or be enrolled`.
 // - `FAILED_PRECONDITION`: the lockout guard (ADR-0963 (6), on the rpc), or a
 //   declared name already held by a team under another id
 //   (`uq_iam_team_name`).
