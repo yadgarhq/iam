@@ -278,7 +278,7 @@ range check after the conversion would report 1e20 as a negative number.
 THE SHAPE OF `server.limits`, AND THE ONE RULE THE SCHEMA CANNOT STATE (ADR-1006;
 yaadgaar #218).
 
-`values.schema.json` bounds each of the four limits to the range `yadgar-lifecycle`
+`values.schema.json` bounds each of the five limits to the range `yadgar-lifecycle`
 enforces, types it `integer` and makes it `required`. Two things it cannot see:
 
   - `server` or `server.limits` itself, deleted. This chart's `values.yaml` declares
@@ -299,7 +299,7 @@ the `tls.clientAuth` ones above.
 */}}
 {{- if not (hasKey .Values "server") }}
 {{- fail (join "" (list
-      "iam: `server` is absent from the values. It holds `server.limits`, the four "
+      "iam: `server` is absent from the values. It holds `server.limits`, the five "
       "listener limits the binary refuses to boot without (ADR-1006). Helm deletes a "
       "null-valued key that a chart in the tree declares, and restores no default. Write "
       "the keys you mean, or omit `server` entirely and this chart's own defaults apply.")) }}
@@ -312,7 +312,7 @@ the `tls.clientAuth` ones above.
 {{- end }}
 {{- if not (hasKey .Values.server "limits") }}
 {{- fail (join "" (list
-      "iam: `server.limits` is absent. The binary refuses to boot without its four "
+      "iam: `server.limits` is absent. The binary refuses to boot without its five "
       "values (ADR-1006). Write the keys you mean, or omit `server` entirely and this "
       "chart's own defaults apply.")) }}
 {{- end }}

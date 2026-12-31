@@ -23,9 +23,8 @@ fn read(relative: &str) -> String {
 }
 
 /// leaf, env variable, ADR-1006 default, the literal range, the library's const.
-/// The const is `None` for `maxConnectionAgeSeconds` until the lifecycle pin
-/// carries `ServerLimits::MAX_CONNECTION_AGE_SECS` (yadgarhq/lifecycle#78, v0.4.0);
-/// the pin-bump PR replaces that `None` with the const.
+/// The const for `maxConnectionAgeSeconds` is
+/// `ServerLimits::MAX_CONNECTION_AGE_SECS` (yadgarhq/lifecycle#78, v0.4.0).
 type Row = (
     &'static str,
     &'static str,
@@ -69,7 +68,7 @@ fn rows() -> Vec<Row> {
             "LISTEN_MAX_CONNECTION_AGE_SECS",
             1_800,
             (1, 86_400),
-            None,
+            Some(ServerLimits::MAX_CONNECTION_AGE_SECS),
         ),
     ]
 }
