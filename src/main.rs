@@ -117,7 +117,7 @@ use yadgar_iam::service::{Iam, IamDb};
 /// where that verdict is decided, and nothing here changes it.
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    match run().await {
+    match yadgar_iam::key_identity::rotate::dispatch(std::env::args(), run()).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Error: {e}");

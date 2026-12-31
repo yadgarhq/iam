@@ -71,10 +71,11 @@ message WriteEvent {
   // there is nothing to put here and the empty string is the whole of what is
   // known.
   //
-  // **THE EMPTY VALUE OF THIS FIELD IS NOT A PATH, SO NO SUBTREE CONTAINS IT.**
-  // `QueryAuditRequest.scope.project_id` is the subtree being queried, matching
-  // that path and everything beneath it. An empty value here names no path and
-  // lies beneath none, so no scope matches it. AN ADMINISTRATIVE EVENT IS
+  // **THE EMPTY VALUE OF THIS FIELD IS NOT A PROJECT ID, SO NO READ SET
+  // CONTAINS IT.** A query matches `project_id IN (scope.project_ids)`, the
+  // project URNs the gateway expanded (`yadgar.common.v1.Scope`, ADR-1785). An
+  // empty value here names no project and is in no read set, so no scope
+  // matches it. AN ADMINISTRATIVE EVENT IS
   // THEREFORE UNREACHABLE BY A SCOPED QUERY, before any actor filter is
   // consulted at all.
   //

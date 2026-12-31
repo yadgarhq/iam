@@ -387,6 +387,13 @@ enum ScopeProjectClass {
 // "quinyx/qwfm" because it passes on both axes: the gateway expands the parent
 // name into `project_ids`, and the record's project id is in that set.
 // Collapsing them into one ladder is the plausible-looking mistake.
+//
+// ADDING A FIELD TO Scope: the queue seal MAC covers every Scope field. Ship
+// the new field to `queue` and `write` first (proto bump, release, deployed,
+// estate pin). Only then let a producer set it. A producer that sets it
+// earlier fails the seal verify and the job is refused (SEAL_INVALID). See
+// the queue plan "Decisions taken" (plans/the-queue-module.md in
+// yadgarhq/docs) and yaadgaar #1277.
 message Scope {
   string user_id = 1;
   // Holds the project URN `yadgar:project:<uuid>` that the gateway resolved
@@ -711,6 +718,42 @@ message Idempotency {
   string key = 1;
 }
 
+// The owner level of a named item (D34, ADR-1618, ADR-1683). Resolution takes
+// the first level that holds the name, in the order SYSTEM, ORG, TEAM, USER:
+// a SYSTEM or ORG name is final, a TEAM name is final below ORG, and a USER row
+// wins only where no governed row holds the name. The numbers below follow that
+// order: the lowest number resolves first (AO5 (c), ruled 2026-12-26, task
+// 1041). A listing by level order starts with SYSTEM. Visibility widens
+// PRIVATE, TEAM, ORG. A level is stored and never derived from Visibility: an
+// ORG row and a SYSTEM row are both VISIBILITY_ORG.
+enum Level {
+  // Never persisted. A write that names it is refused at validation.
+  LEVEL_UNSPECIFIED = 0;
+  LEVEL_SYSTEM = 1;
+  LEVEL_ORG = 2;
+  LEVEL_TEAM = 3;
+  LEVEL_USER = 4;
+}
+
+// Where a content row came from (ADR-1614, ADR-1618). A content module stores
+// it on each row. A live request never sets it: a live create is always
+// ORIGIN_USER. USER is 1, so a test "origin <> 1" means "seeded". Every seeded
+// row has the owner yadgar:user:01938a6e-2c00-7000-8000-000000000001
+// (ADR-1623). Origin and Level are different enums: their numbers have no
+// relation, so never compare one with the other.
+enum Origin {
+  // Never persisted. A write that names it is refused at validation.
+  ORIGIN_UNSPECIFIED = 0;
+  // Written by the runtime API.
+  ORIGIN_USER = 1;
+  // From the yadgarhq/seeds corpus. A user can overlay it.
+  ORIGIN_STARTER = 2;
+  // From the organisation's Argo CD values. ORG or TEAM level.
+  ORIGIN_GOVERNED = 3;
+  // From files packaged in the chart. Final.
+  ORIGIN_SYSTEM = 4;
+}
+
 // THE CROSS-MODULE REASON-TOKEN LIST (ADR-1625, placed here by ADR-1786).
 //
 // A refusal listed here carries a message that starts with an upper-case
@@ -741,3 +784,17 @@ message Idempotency {
 //                               finish, because the input was too large or the
 //                               scan deadline passed, and nothing is written
 //                               (ADR-1672; ADR-1702 QQ6).
+//   UNRESOLVED_NAME             NOT_FOUND: a name with no candidate at any
+//                               level (yadgar.agentpromptapi.v1; ADR-1625).
+//   UNRESOLVED_DISCIPLINE       FAILED_PRECONDITION: a discipline that a
+//                               pattern composes has no candidate
+//                               (yadgar.agentpromptapi.v1; ADR-1625).
+//   AMBIGUOUS_LEVEL             FAILED_PRECONDITION: no SYSTEM or ORG row
+//                               holds the name, and two of the caller's teams
+//                               do (yadgar.agentpromptapi.v1; ADR-1625).
+//   SEEDED_READ_ONLY            FAILED_PRECONDITION: a live write to a seeded row
+//                               (plans/the-seeds-module.md; ADR-1706).
+//   BLOCK_BUDGET                RESOURCE_EXHAUSTED: a block create, or an edit
+//                               that raises byte_cap, takes the owner over 10
+//                               live blocks or 16,384 bytes of byte_cap in one
+//                               project (yadgar.blockapi.v1; ADR-1689).

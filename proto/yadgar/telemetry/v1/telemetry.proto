@@ -42,7 +42,7 @@ message CallRecord {
   // A SESSION, spanning many calls — not this one.
   string instance_id = 3;
   string user_id = 4;
-  // Hierarchical (D53).
+  // The project id (a URN, ADR-1781), as `Scope.project_id`. Not a path.
   string project_id = 5;
 
   // The operation as a caller names it: "recall", "ask", "project_brief".
@@ -99,4 +99,23 @@ message CallRecord {
   // which is a better reason to collect it than the one it was first proposed
   // for.
   optional uint32 tokens_actual = 21;
+
+  // The NAME of the thing this call acted on, for a module whose calls are
+  // about a named object. Set by agent-prompt on ComposePrelude: the requested
+  // pattern name (ADR-1681, AO6 (a)). On a failed call it still carries the
+  // requested name. ABSENT for every other caller and every other tool, so a
+  // consumer must not read an absent value as an empty name.
+  //
+  // A NAME ONLY, never user content or a body. The emitting crate caps it with
+  // the same bound as `request_id` (256 characters, cut with a "..." marker),
+  // because the string is read before anything validates it (D25: cap, never
+  // refuse).
+  optional string subject = 22;
+  // The LEVEL at which `subject` resolved: one of "system", "org", "team" or
+  // "user". Set by agent-prompt on ComposePrelude, on success only (ADR-1681,
+  // AO6 (a)); a failed call has no winning level, so it is absent. ABSENT for
+  // every other caller. A free string, not `common.v1.Level`, so this file
+  // takes no new import and the field stays a bounded label-like word. The
+  // emitting crate caps it like `subject`.
+  optional string subject_level = 23;
 }
