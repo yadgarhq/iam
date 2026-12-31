@@ -3,11 +3,11 @@
 //!
 //! **A SUCCESS IS RECORDED BY THE MINT, A FAILURE HERE.** The success row is
 //! written by `iam-db` in the credential's own transaction, from the draft
-//! [`drafted`] puts on `CreateCredentialRequest.auth_event`, so no credential
+//! `drafted` puts on `CreateCredentialRequest.auth_event`, so no credential
 //! exists without its record. Every other answer, except an `iam-db` outage,
 //! records one `FAILURE` through `RecordAuthFailure`, before the RPC returns.
 //!
-//! **INSIDE THE FLOOR.** [`Iam::login_inner`] and [`Iam::redeem_inner`] run
+//! **INSIDE THE FLOOR.** `Iam::login_inner` and `Iam::redeem_inner` run
 //! inside `hold_until_floor` (`caller.rs`), so the failure record is paid
 //! within the same response-time window as the success arm's mint. A refused
 //! caller never reaches them: the ADR-0972 gate runs first and records
