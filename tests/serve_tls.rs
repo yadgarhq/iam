@@ -904,3 +904,38 @@ async fn optional_serves_a_client_presenting_no_certificate() {
         Ok(())
     );
 }
+
+/// And the other half of `optional`: a caller that DOES present a leaf the
+/// authority signed is served. Without it the refusal case below could pass
+/// because the listener turns every presented certificate away.
+#[tokio::test]
+async fn optional_accepts_a_client_presenting_a_certificate_the_ca_signed() {
+    let p = pki(SERVED_NAME);
+    let (port, _files) = serve_verifying(&p, "optional").await;
+    let leaf = client_leaf(&p.ca);
+
+    assert_eq!(
+        reach(port, Some(presenting(&p.ca_pem, &leaf))).await,
+        Ok(())
+    );
+}
+
+/// `optional` waives the demand for a certificate, not the check of one that is
+/// presented: a leaf a FOREIGN authority signed is refused, as under `required`.
+///
+/// MUTATION: a client verifier that accepts any presented certificate turns
+/// this red (yaadgaar 620).
+#[tokio::test]
+async fn optional_refuses_a_client_certificate_another_authority_signed() {
+    let p = pki(SERVED_NAME);
+    let (port, _files) = serve_verifying(&p, "optional").await;
+    let stranger = pki(SERVED_NAME);
+    let leaf = client_leaf(&stranger.ca);
+
+    assert!(
+        reach(port, Some(presenting(&p.ca_pem, &leaf)))
+            .await
+            .is_err(),
+        "an optional listener must refuse a leaf its client CA did not sign"
+    );
+}

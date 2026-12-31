@@ -113,7 +113,7 @@ fn check_lookup_name(external_id: &str) -> Result<(), Status> {
              counted as bytes and not as characters",
         ));
     }
-    if external_id.trim().to_lowercase().is_empty() {
+    if crate::crypto::normalise(external_id).is_empty() {
         return Err(Status::invalid_argument("`external_id` must not be empty"));
     }
     Ok(())

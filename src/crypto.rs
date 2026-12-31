@@ -105,17 +105,14 @@ fn read_key(dir: &str, name: &str) -> Result<Zeroizing<[u8; 32]>, KeyError> {
     // configuration document. These two are not, and until now nothing recorded
     // whether that was a decision or an oversight.
     //
-    // THE RULING IS RESERVED AND THIS COMMENT DOES NOT MAKE IT (ledger 730).
-    // What is settled is only that the omission is deliberate and written down.
-    // The question left open, stated as a question: watching these would make a
-    // rotated key end the process under ADR-0523, and the pod would come back
-    // holding the new key over rows encrypted under the old one -- so the
-    // restart is either the signal an operator needs or an outage nobody asked
-    // for, and which of the two it is depends on a key-rotation procedure that
-    // does not exist yet. Ledger 730 decides it.
+    // RULED BY ADR-0989 (ledger 730): THEY STAY UNWATCHED. Watching them would
+    // end the process on a rotated key (ADR-0523) and bring the pod back with
+    // the new key over rows encrypted under the old one: an outage. Rotation
+    // is OFFLINE instead: stop iam, back up, run `iam rotate-keys`
+    // (`key_identity::rotate`), start iam on the new keys.
     //
     // ADR-0523-UNWATCHED: read at boot, deliberately not in rotate::watch_set;
-    // the ruling on whether it belongs there is reserved to ledger 730.
+    // ADR-0989 rotates these keys offline with the `iam rotate-keys` Job.
     let bytes = std::fs::read(&path).map_err(|e| KeyError::Unreadable(path.clone(), e))?;
     if bytes.len() != 32 {
         return Err(KeyError::WrongLength(path, bytes.len()));
@@ -277,7 +274,8 @@ impl Keys {
     /// process-wide variable, which no test can set without racing every other
     /// test in the binary, so the construction that mints `dummy_hash` had no
     /// test at all — and that hash is one half of the timing equalisation.
-    fn from_dir(dir: &str) -> Result<Self, KeyError> {
+    /// Public for `iam rotate-keys` (ADR-0989): it loads an old and a new set.
+    pub fn from_dir(dir: &str) -> Result<Self, KeyError> {
         let filler = <[u8; 32]>::generate();
         let dummy_hash = hash_secret(&filler).map_err(|e| KeyError::Dummy(e.to_string()))?;
 
@@ -490,7 +488,7 @@ impl Keys {
 /// Applied before the blind index, so `Max`, `max` and `max ` produce the same
 /// index and cannot become three accounts. This has to happen here rather than
 /// in the database, because the database only ever sees the finished index.
-fn normalise(username: &str) -> String {
+pub(crate) fn normalise(username: &str) -> String {
     username.trim().to_lowercase()
 }
 

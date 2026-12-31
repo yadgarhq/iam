@@ -1,0 +1,133 @@
+{{- /*
+THE MANUAL KEY ROTATION JOB (ADR-0989, yaadgaar 1477). Rendered only while
+`rotateKeys.enabled` is true, for the one run of a rotation with every iam
+replica scaled to 0; README "Rotating the keys" is the procedure.
+
+LABELS: `app: iam` IS DELIBERATE. iam-db's NetworkPolicy admits callers by
+`app: <client>` (default `[iam]`), so this is what reaches port 50051 with no
+change to iam-db, the parent chart or any deployment's overrides. The label is
+also the Deployment's selector, and what that could pull in is held off here:
+- the Service targets the NAMED port `grpc` and this container declares no
+  ports, so no EndpointSlice lists the pod;
+- a ReplicaSet never adopts a pod another controller (this Job) owns;
+- the ScaledObject scales the Deployment, not pods;
+- no `prometheus.io/scrape` annotation: the Job serves no metrics.
+`app.kubernetes.io/component: rotate-keys` tells the pod apart.
+
+THE iam-db HOP IS THE DEPLOYMENT'S, byte for byte: the same env, the same CA
+and client-certificate mounts (the `iam-caller` gate, ADR-0972), except the
+request timeout, which is `rotateKeys.requestTimeoutSeconds` (F4).
+`scripts/tests/test_rotate_keys_job.py` holds the two in step.
+*/}}
+{{- if .Values.rotateKeys.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Chart.Name }}-rotate-keys
+  labels:
+    app: {{ .Chart.Name }}
+    app.kubernetes.io/component: rotate-keys
+spec:
+  # ONCE. The Job retries nothing on purpose: a refusal is something the
+  # operator must find, and a re-run after a commit only reports "already
+  # rotated".
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: {{ .Chart.Name }}
+        app.kubernetes.io/component: rotate-keys
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ .Chart.Name }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ .Chart.Name }}
+          image: "{{ .Values.image.repository }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ else }}:{{ .Values.image.tag }}{{ end }}"
+          imagePullPolicy: Always
+          args: ["rotate-keys"]
+          env:
+            - name: ROTATE_KEYS_OLD_DIR
+              value: /var/run/secrets/iam-keys-old
+            - name: ROTATE_KEYS_NEW_DIR
+              value: /var/run/secrets/iam-keys-new
+            - name: IAM_DB_HOST
+              value: {{ .Values.iamDb.host | quote }}
+            - name: IAM_DB_PORT
+              value: {{ .Values.iamDb.port | int64 | quote }}
+            - name: IAM_DB_REQUEST_TIMEOUT_SECONDS
+              value: {{ .Values.rotateKeys.requestTimeoutSeconds | quote }}
+            - name: IAM_DB_TLS_ENABLED
+              value: {{ ternary "1" "0" .Values.iamDb.tls.enabled | quote }}
+            {{- if .Values.iamDb.tls.enabled }}
+            - name: IAM_DB_TLS_CA_FILE
+              value: /var/run/config/iam-db-ca/ca.pem
+            {{- if .Values.iamDb.tls.clientCertSecret }}
+            - name: IAM_DB_TLS_CLIENT_CERT_FILE
+              value: /var/run/secrets/iam-client-tls/client.pem
+            - name: IAM_DB_TLS_CLIENT_KEY_FILE
+              value: /var/run/secrets/iam-client-tls/client-key.pem
+            {{- end }}
+            {{- if .Values.iamDb.tls.domain }}
+            - name: IAM_DB_TLS_DOMAIN
+              value: {{ .Values.iamDb.tls.domain | quote }}
+            {{- end }}
+            {{- end }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: keys-old
+              mountPath: /var/run/secrets/iam-keys-old
+              readOnly: true
+            - name: keys-new
+              mountPath: /var/run/secrets/iam-keys-new
+              readOnly: true
+            {{- if .Values.iamDb.tls.enabled }}
+            - name: iam-db-ca
+              mountPath: /var/run/config/iam-db-ca
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.iamDb.tls.enabled .Values.iamDb.tls.clientCertSecret }}
+            - name: iam-db-client-cert
+              mountPath: /var/run/secrets/iam-client-tls
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: keys-old
+          secret:
+            secretName: {{ .Values.keysSecret }}
+        - name: keys-new
+          secret:
+            secretName: {{ .Values.rotateKeys.newKeysSecret }}
+        {{- if .Values.iamDb.tls.enabled }}
+        - name: iam-db-ca
+          secret:
+            secretName: {{ required "iamDb.tls.caSecret holds the CA bundle iam-db is verified against and must be set whenever iamDb.tls.enabled is; see the chart's values.yaml" .Values.iamDb.tls.caSecret }}
+            optional: true
+            items:
+              - key: {{ required "iamDb.tls.caSecretKey names the key inside iamDb.tls.caSecret that holds the CA bundle and must be set whenever iamDb.tls.enabled is; see the chart's values.yaml" .Values.iamDb.tls.caSecretKey | quote }}
+                path: ca.pem
+        {{- end }}
+        {{- if and .Values.iamDb.tls.enabled .Values.iamDb.tls.clientCertSecret }}
+        - name: iam-db-client-cert
+          secret:
+            secretName: {{ .Values.iamDb.tls.clientCertSecret }}
+            optional: true
+            items:
+              - key: {{ required "iamDb.tls.clientCertSecretKey names the key inside iamDb.tls.clientCertSecret that holds the client certificate and must be set whenever iamDb.tls.clientCertSecret is; see the chart's values.yaml" .Values.iamDb.tls.clientCertSecretKey | quote }}
+                path: client.pem
+              - key: {{ required "iamDb.tls.clientKeySecretKey names the key inside iamDb.tls.clientCertSecret that holds the client private key and must be set whenever iamDb.tls.clientCertSecret is; see the chart's values.yaml" .Values.iamDb.tls.clientKeySecretKey | quote }}
+                path: client-key.pem
+        {{- end }}
+{{- end }}

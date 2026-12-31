@@ -342,6 +342,27 @@ iamDb:
 # Secret and never in the database — so a stolen backup decrypts nothing.
 keysSecret: iam-keys
 
+# THE MANUAL KEY ROTATION JOB (ADR-0989; README "Rotating the keys"). OFF, and
+# meant to stay off except for the one run of a rotation: scale iam to 0, back
+# the store up, create the Secret named by `newKeysSecret`, set `enabled: true`,
+# read the Job's log, then point `keysSecret` at the new Secret, set `enabled:
+# false` again and scale iam back. The Job mounts `keysSecret` as the OLD key
+# set and `newKeysSecret` as the NEW one, dials iam-db with the Deployment's
+# own `iamDb` settings and client certificate, and runs once (`backoffLimit:
+# 0`). A Job is immutable: delete it before enabling a second run.
+rotateKeys:
+  enabled: false
+  # The Secret holding the NEW `encryption.key` and `blind-index.key`, 32 raw
+  # bytes each, the same shape as `keysSecret`. Required when `enabled`, and
+  # refused when it names `keysSecret` itself.
+  newKeysSecret: ""
+  # The iam-db request timeout for the Job alone (yaadgaar 1477, F4). The one
+  # RotateKeyIdentity call carries the whole corpus in one transaction, so it
+  # gets the dial's ceiling rather than the service's `iamDb.requestTimeoutSeconds`.
+  # Bounded 14..=59 by `yadgar_dial`, as that key is. Past the deadline the Job
+  # polls the marker for two minutes before it reports a lost response.
+  requestTimeoutSeconds: 59
+
 # D68: scale on CONCURRENCY, not CPU. A -db waits on MariaDB and a logic service
 # waits on its -db, so both saturate at low CPU — a CPU-driven HPA stays quiet
 # exactly when the system is in trouble.

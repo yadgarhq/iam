@@ -54,6 +54,14 @@ struct Script {
     /// adoption arm while this pod is already asking.
     list_fails_first: usize,
     adopt: Vec<Answer>,
+    /// `RotateKeyIdentity`'s answers (ADR-0989), for the `rotate-keys` Job's
+    /// tests: `Outcome(n)` is an OK response with `rows_rewritten` n. Empty,
+    /// with `rotate_echo` false, keeps the arm the check never reaches: it
+    /// records and answers UNIMPLEMENTED.
+    rotate: Vec<Answer>,
+    /// When set and `rotate` is empty, an OK response whose `rows_rewritten`
+    /// is the number of rows sent: the store as the contract describes it.
+    rotate_echo: bool,
 }
 
 /// What the fake twin was asked. The ONLY witness that separates "the check
@@ -64,9 +72,9 @@ struct Asked {
     set: Vec<db::SetKeyIdentityRequest>,
     list: Vec<db::ListKeyIdentityEvidenceRequest>,
     adopt: Vec<db::AdoptKeyIdentityRequest>,
-    /// Every call to a arm the check never reaches (iamdb v1.29.1).
+    /// Every call to an arm the check never reaches (iamdb v1.29.1).
     lookup_user: Vec<db::LookupUserRequest>,
-    /// Every call to a arm the check never reaches (iamdb v1.29.1).
+    /// Every call to an arm the check never reaches (iamdb v1.29.1).
     rotate_key_identity: Vec<db::RotateKeyIdentityRequest>,
     /// The raw `grpc-timeout` each round trip arrived with (ADR-1019).
     told: Vec<Option<String>>,
@@ -322,13 +330,31 @@ impl IamDbService for FakeTwin {
         &self,
         r: Request<db::RotateKeyIdentityRequest>,
     ) -> Result<Response<db::RotateKeyIdentityResponse>, Status> {
-        {
+        let (n, sent) = {
             let mut asked = self.asked.lock().expect("asked");
-            asked.rotate_key_identity.push(r.into_inner());
+            asked.told.push(told_by(&r));
+            let r = r.into_inner();
+            let sent = r.rows.len();
+            asked.rotate_key_identity.push(r);
+            (asked.rotate_key_identity.len() - 1, sent)
+        };
+        if self.script.rotate.is_empty() && self.script.rotate_echo {
+            let rows_rewritten = u32::try_from(sent).expect("a test corpus fits u32");
+            return Ok(Response::new(db::RotateKeyIdentityResponse {
+                rows_rewritten,
+            }));
         }
-        Err(Status::unimplemented(
-            "the key-identity check never calls this arm",
-        ))
+        if self.script.rotate.is_empty() {
+            return Err(Status::unimplemented(
+                "the key-identity check never calls this arm",
+            ));
+        }
+        match answer(&self.script.rotate, n) {
+            Answer::Failed(code) => Err(Status::new(code, "scripted")),
+            Answer::Outcome(n) => Ok(Response::new(db::RotateKeyIdentityResponse {
+                rows_rewritten: u32::try_from(n).expect("a scripted count is not negative"),
+            })),
+        }
     }
 
     // The outbox (audit AU8): the key-identity check never reaches it.
@@ -1381,6 +1407,7 @@ async fn new_arms_an_empty_store_is_recorded_and_reaches_neither() {
 }
 
 mod adopt;
+mod rotate;
 
 /// A port [`loopback`] returned cannot be taken by another socket while the
 /// twin is up, which is the gap the old `free_port` left (yaadgaar 1318).

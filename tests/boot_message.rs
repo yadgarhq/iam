@@ -48,7 +48,7 @@ fn refusal_without_mounts(vars: &[(&str, String)]) -> String {
     refusal_line(out.status, &String::from_utf8_lossy(&out.stderr))
 }
 
-/// The four listener limits (ADR-1006), at the chart's defaults. The listener
+/// The five listener limits (ADR-1006), at the chart's defaults. The listener
 /// reads them beside its transport, so every case that must get PAST the
 /// listener states them.
 fn limits_env() -> Vec<(&'static str, String)> {
@@ -161,6 +161,7 @@ fn an_absent_listener_limit_refuses_the_boot_naming_the_variable_and_the_chart_v
         ("LISTEN_KEEPALIVE_INTERVAL_SECS", "keepaliveIntervalSeconds"),
         ("LISTEN_KEEPALIVE_TIMEOUT_SECS", "keepaliveTimeoutSeconds"),
         ("LISTEN_MAX_HEADER_LIST_BYTES", "maxHeaderListBytes"),
+        ("LISTEN_MAX_CONNECTION_AGE_SECS", "maxConnectionAgeSeconds"),
     ] {
         let keys_dir = fresh_keys_dir();
         let mut vars = cleartext_env(&keys_dir);

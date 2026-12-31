@@ -278,7 +278,7 @@ range check after the conversion would report 1e20 as a negative number.
 THE SHAPE OF `server.limits`, AND THE ONE RULE THE SCHEMA CANNOT STATE (ADR-1006;
 yaadgaar #218).
 
-`values.schema.json` bounds each of the four limits to the range `yadgar-lifecycle`
+`values.schema.json` bounds each of the five limits to the range `yadgar-lifecycle`
 enforces, types it `integer` and makes it `required`. Two things it cannot see:
 
   - `server` or `server.limits` itself, deleted. This chart's `values.yaml` declares
@@ -299,7 +299,7 @@ the `tls.clientAuth` ones above.
 */}}
 {{- if not (hasKey .Values "server") }}
 {{- fail (join "" (list
-      "iam: `server` is absent from the values. It holds `server.limits`, the four "
+      "iam: `server` is absent from the values. It holds `server.limits`, the five "
       "listener limits the binary refuses to boot without (ADR-1006). Helm deletes a "
       "null-valued key that a chart in the tree declares, and restores no default. Write "
       "the keys you mean, or omit `server` entirely and this chart's own defaults apply.")) }}
@@ -312,7 +312,7 @@ the `tls.clientAuth` ones above.
 {{- end }}
 {{- if not (hasKey .Values.server "limits") }}
 {{- fail (join "" (list
-      "iam: `server.limits` is absent. The binary refuses to boot without its four "
+      "iam: `server.limits` is absent. The binary refuses to boot without its five "
       "values (ADR-1006). Write the keys you mean, or omit `server` entirely and this "
       "chart's own defaults apply.")) }}
 {{- end }}
@@ -439,5 +439,27 @@ KEDA takes a `maxReplicaCount` below its `minReplicaCount` without a word. Equal
       "`minReplicaCount`, and a ceiling below the floor is a ScaledObject KEDA cannot scale. Raise "
       "`autoscaling.maxReplicas`, or set `autoscaling.enabled: false`."))
       (toJson .Values.autoscaling.maxReplicas) (toJson .Values.autoscaling.minReplicas)) }}
+{{- end }}
+{{- end }}
+{{/*
+`rotateKeys` (ADR-0989, yaadgaar 1477): THE MANUAL KEY ROTATION JOB'S TOGGLE AND
+ITS SECRET. ADR-0797's rule for a toggle a helm condition reads: `kindIs "bool"`,
+because `templates/rotate-keys-job.yaml` gates on bare truthiness and "false"
+would CREATE the Job. When enabled, the NEW key Secret must be named, and must not
+be `keysSecret`: the Job would read the same key set twice, and the binary refuses
+that only after dialling iam-db.
+*/}}
+{{- if not (kindIs "map" .Values.rotateKeys) }}
+{{- fail (printf "iam: `rotateKeys` must be a map and is %s (%s). Write `rotateKeys:` as a block with `enabled: false`, or omit it and this chart's own defaults apply." (kindOf .Values.rotateKeys) (toJson .Values.rotateKeys)) }}
+{{- end }}
+{{- if not (and (hasKey .Values.rotateKeys "enabled") (kindIs "bool" .Values.rotateKeys.enabled)) }}
+{{- fail (printf "iam: `rotateKeys.enabled` must be true or false and is %s (%s). The Job template gates on bare truthiness, so \"false\" would CREATE the rotation Job. Write the bare word `true` or `false`." (kindOf .Values.rotateKeys.enabled) (toJson .Values.rotateKeys.enabled)) }}
+{{- end }}
+{{- if .Values.rotateKeys.enabled }}
+{{- if not (and (kindIs "string" .Values.rotateKeys.newKeysSecret) .Values.rotateKeys.newKeysSecret) }}
+{{- fail "iam: `rotateKeys.enabled` is true but `rotateKeys.newKeysSecret` names no Secret. The rotation Job mounts `keysSecret` as the OLD key set and `rotateKeys.newKeysSecret` as the NEW one (ADR-0989); create the new Secret and name it here." }}
+{{- end }}
+{{- if eq .Values.rotateKeys.newKeysSecret (toString .Values.keysSecret) }}
+{{- fail "iam: `rotateKeys.newKeysSecret` names `keysSecret` itself. The rotation Job would read the same key set as OLD and NEW; name the Secret holding the NEW keys (ADR-0989)." }}
 {{- end }}
 {{- end }}

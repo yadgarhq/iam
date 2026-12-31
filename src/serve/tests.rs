@@ -197,7 +197,7 @@ fn from_lookup_does_not_read_the_files() {
     assert!(from_lookup(lookup(&vars)).is_ok());
 }
 
-/// ADR-1006: the four listener limits render from the `server.limits` block, and
+/// ADR-1006: the five listener limits render from the `server.limits` block, and
 /// the library range-checks them. A different block would make every refusal
 /// name a chart value the chart has not got.
 #[test]
@@ -213,10 +213,6 @@ const LIMITS: [(&str, &str); 5] = [
     ("LISTEN_MAX_CONNECTION_AGE_SECS", "1800"),
 ];
 
-/// Read by the library from v0.4.0 on (yadgarhq/lifecycle#78). Older pins ignore
-/// it, so the absent-key case below skips it until the pin bump drops this.
-const NOT_YET_REQUIRED_BY_THE_PIN: &str = "LISTEN_MAX_CONNECTION_AGE_SECS";
-
 #[test]
 fn the_chart_defaults_are_a_complete_configuration() {
     let limits = limits_from_lookup(lookup(&LIMITS)).expect("the ADR-1006 defaults");
@@ -230,11 +226,7 @@ fn the_chart_defaults_are_a_complete_configuration() {
 /// and the `server.limits` leaf this service hands the library.
 #[test]
 fn an_absent_limit_is_refused_naming_the_variable_and_the_chart_value() {
-    for (absent, _) in LIMITS
-        .iter()
-        .copied()
-        .filter(|(k, _)| *k != NOT_YET_REQUIRED_BY_THE_PIN)
-    {
+    for (absent, _) in LIMITS.iter().copied() {
         let present: Vec<_> = LIMITS
             .iter()
             .copied()

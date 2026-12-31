@@ -124,3 +124,39 @@ async fn a_multibyte_name_is_bounded_by_raw_bytes_not_by_lowercased_bytes() {
     refused(&"é".repeat(243)).await;
     refused(&"İ".repeat(243)).await;
 }
+
+/// Yaadgaar 711 item 3. The emptiness check and the blind index share ONE
+/// normalisation, `crypto::normalise`: a name is refused as empty exactly when
+/// it normalises to nothing, whatever the normalisation is.
+///
+/// MUTATION THIS CATCHES: `check_lookup_name` repeating `trim().to_lowercase()`
+/// while `normalise` changes (here a zero-width space is also trimmed): the two
+/// disagree on `"\u{200b}"`.
+#[tokio::test]
+async fn the_emptiness_check_agrees_with_the_shared_normalisation() {
+    for name in [
+        "", " ", "\t\n", "\u{a0}", "\u{3000}", "\u{200b}", "alice", " Alice ", "İ", "Ⱥ",
+    ] {
+        let (iam, _rec, _inv) = iam_with(FakeDb {
+            lookup_user_answer: Some("yadgar:user:carol".into()),
+            ..Default::default()
+        })
+        .await;
+        let answered = iam
+            .lookup_user_as(
+                Some(GATEWAY_CALLER),
+                Request::new(LookupUserRequest {
+                    external_id: name.into(),
+                    ..Default::default()
+                }),
+            )
+            .await;
+        let refused_as_empty =
+            matches!(&answered, Err(s) if s.code() == tonic::Code::InvalidArgument);
+        assert_eq!(
+            refused_as_empty,
+            crate::crypto::normalise(name).is_empty(),
+            "{name:?}: refused-as-empty must equal normalise(name).is_empty()"
+        );
+    }
+}

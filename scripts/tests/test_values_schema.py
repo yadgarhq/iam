@@ -1138,6 +1138,9 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "authEvents.relayRequestTimeoutSeconds": {"type": "integer", "minimum": 15, "maximum": 60},
     "iamDb.tls.enabled": {"type": "boolean"},
     "nats.tls.enabled": {"type": "boolean"},
+    # yaadgaar 1477 (ADR-0989): the rotation Job's own iam-db timeout, the
+    # shape and bounds of `iamDb.requestTimeoutSeconds` (ADR-0925 / ADR-0569).
+    "rotateKeys.requestTimeoutSeconds": {"type": "integer", "minimum": 14, "maximum": 59},
 }
 
 BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
@@ -1148,6 +1151,7 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "authEvents": {"required": ["relayPollSeconds", "relayRequestTimeoutSeconds"]},
     "iamDb.tls": {"required": ["enabled"]},
     "nats.tls": {"type": "object", "required": ["enabled"]},  # ADR-1138
+    "rotateKeys": {"required": ["requestTimeoutSeconds"]},  # yaadgaar 1477
 }
 
 BOUNDED_LEAF = "server.limits.maxConcurrentStreams"
