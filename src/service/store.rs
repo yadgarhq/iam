@@ -122,6 +122,17 @@ impl Iam {
 /// response floor cannot close, because the floor equalises time and never
 /// status. Those sites answer as a wrong credential at the same point does,
 /// and record `DEADLINE_EXCEEDED` on the `Call`, which only an operator reads.
+///
+/// **THAT ANSWER IS NOT ALWAYS DELIVERED BEFORE THE CALLER'S OWN TIMER FIRES.**
+/// On the cut-lookup path the lookup is cut at the deadline minus
+/// `DEADLINE_MARGIN` (50 ms). The dummy Argon2 verify that follows is measured
+/// at 27-98 ms in release (98 ms on an `m=65536` row), so it can overrun that
+/// margin. Then tonic answers `Cancelled "Timeout expired"` for the caller
+/// before iam answers. Both arms (an unknown name and a known one) take the
+/// same path, so both get `Cancelled`: the outcome is symmetric and is no
+/// oracle. Bounding the dummy verify by the margin is an open design question
+/// (yaadgaar #1322; evidence in #1319): shortening it must not open a time
+/// gap between the arms.
 pub(super) fn cut_off(failed: &Status) -> bool {
     let cut = failed.code() == tonic::Code::DeadlineExceeded;
     if cut {

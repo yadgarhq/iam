@@ -285,6 +285,12 @@ impl Iam {
     /// because a redemption legitimately costs more and would then warn on every
     /// call. Which RPC is naming its floor travels in the event, so the two do
     /// not merge into one indistinguishable stream of warnings.
+    ///
+    /// **A tonic `Cancelled "Timeout expired"` AT THE CALLER'S OWN DEADLINE IS A
+    /// TIMING-ONLY SIGNAL.** It comes from the caller's own timer. It needs a
+    /// host stall of about 48 ms or more, because iam's masked `Unauthenticated`
+    /// normally arrives about 48 ms before that deadline. It carries no more
+    /// than "no answer by the deadline" (yaadgaar #1322; evidence in #1319).
     pub(super) async fn hold_until_floor(&self, floor: Floor, elapsed: Duration) {
         let Some(remaining) = floor.value.checked_sub(elapsed) else {
             tracing::warn!(
