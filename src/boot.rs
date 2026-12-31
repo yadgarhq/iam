@@ -370,7 +370,7 @@ pub fn rotation() -> Result<(Configuration, Schedule), Box<dyn std::error::Error
     // Display now (ledger 1258), so the conversion no longer changes what
     // the operator reads. It stays as the sentence it always produced.
     let config = rotate::Configuration::mounted();
-    let schedule = config.schedule().map_err(|e| e.to_string())?;
+    let schedule = config.schedule().map_err(|e| refusal(&e))?;
     Ok((config, schedule))
 }
 
