@@ -330,7 +330,7 @@ impl<O: Outbox> Relay<O> {
     /// One claim, its requests in outbox order, and one ack of the ids that
     /// answered. `None` when no broker is connected or the claim failed.
     ///
-    /// **EACH FAILURE STATE HAS ITS OWN [`Limiter`]**: a run of failing polls
+    /// **EACH FAILURE STATE HAS ITS OWN `Limiter`**: a run of failing polls
     /// WARNs once, then once per [`WARN_EVERY`], and its end logs one INFO.
     pub async fn pass(&self) -> Option<Passed> {
         let Some(client) = self.invalidator.broker() else {
