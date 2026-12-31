@@ -72,9 +72,9 @@ struct Asked {
     set: Vec<db::SetKeyIdentityRequest>,
     list: Vec<db::ListKeyIdentityEvidenceRequest>,
     adopt: Vec<db::AdoptKeyIdentityRequest>,
-    /// Every call to a arm the check never reaches (iamdb v1.29.1).
+    /// Every call to an arm the check never reaches (iamdb v1.29.1).
     lookup_user: Vec<db::LookupUserRequest>,
-    /// Every call to a arm the check never reaches (iamdb v1.29.1).
+    /// Every call to an arm the check never reaches (iamdb v1.29.1).
     rotate_key_identity: Vec<db::RotateKeyIdentityRequest>,
     /// The raw `grpc-timeout` each round trip arrived with (ADR-1019).
     told: Vec<Option<String>>,

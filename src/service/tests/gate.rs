@@ -1,6 +1,6 @@
-//! The caller gate (ADR-0972 (1), ledger 1629), driven over the fourteen
-//! `IamService` RPCs that admit the gateway. The fifteenth, `SyncTeams`,
-//! admits the seeder only; its gate is in [`super::team_sync`].
+//! The caller gate (ADR-0972 (1), ledger 1629), driven over every
+//! `IamService` RPC that admits the gateway (the contract's list less `SyncTeams`, which
+//! admits the seeder only); its gate is in [`super::team_sync`].
 //!
 //! **THE THREE LOOPS PROVE EACH OTHER.** The refusal loops assert that the
 //! fake twin recorded ZERO calls, which is only an oracle if each request would
@@ -63,6 +63,7 @@ async fn gated_iam(password: &str) -> (Iam, Arc<Mutex<Recorded>>) {
     let (iam, rec, _inv) = iam_with(FakeDb {
         password: known_user(password),
         resolves_to: Some("yadgar:user:1".into()),
+        lookup_user_answer: Some("yadgar:user:1".into()),
         redeem: redeemed("alice"),
         ..Default::default()
     })
@@ -86,7 +87,7 @@ macro_rules! ask {
     }};
 }
 
-/// Ask every one of the fourteen RPCs once, with a request that reaches the
+/// Ask every swept RPC once, with a request that reaches the
 /// twin when admitted. Three groups only so that no one function passes
 /// clippy's cognitive-complexity ceiling.
 async fn every_rpc(
@@ -227,6 +228,18 @@ async fn admin_rpcs(iam: &Iam, rec: &Arc<Mutex<Recorded>>, via: Via<'_>) -> Vec<
             iam,
             rec,
             via,
+            "LookupUser",
+            lookup_user,
+            lookup_user_as,
+            Request::new(LookupUserRequest {
+                external_id: "alice".into(),
+                ..Default::default()
+            })
+        ),
+        ask!(
+            iam,
+            rec,
+            via,
             "RevokeAllCredentials",
             revoke_all_credentials,
             revoke_all_credentials_as,
@@ -274,9 +287,41 @@ async fn admin_rpcs(iam: &Iam, rec: &Arc<Mutex<Recorded>>, via: Via<'_>) -> Vec<
     ]
 }
 
+/// The RPCs the sweep does not ask: `SyncTeams` admits the seeder only, and has
+/// its own gate in [`super::team_sync`].
+const NOT_SWEPT: [&str; 1] = ["SyncTeams"];
+
+/// The RPC names of `service IamService`, read from the vendored contract the
+/// build generates the trait from, so a new RPC cannot be left out of the sweep.
+fn proto_rpcs() -> Vec<String> {
+    let proto = include_str!("../../../proto/yadgar/iam/v1/iam.proto");
+    let body = proto
+        .split("service IamService {")
+        .nth(1)
+        .expect("the vendored proto declares IamService");
+    let body = body.split("\n}").next().expect("the service body closes");
+    body.lines()
+        .filter_map(|l| l.trim().strip_prefix("rpc "))
+        .map(|l| l.split('(').next().expect("an rpc name").trim().to_string())
+        .collect()
+}
+
+/// The sweep asked exactly the contract's RPCs less [`NOT_SWEPT`]: no more,
+/// no fewer, each once.
+fn assert_swept_every_rpc(answers: &[Answer]) {
+    let mut asked: Vec<&str> = answers.iter().map(|a| a.rpc).collect();
+    asked.sort_unstable();
+    let mut expected: Vec<String> = proto_rpcs()
+        .into_iter()
+        .filter(|r| !NOT_SWEPT.contains(&r.as_str()))
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(asked, expected, "every IamService RPC is asked, once");
+}
+
 /// Every answer is the gate's refusal, and the twin was never asked.
 fn assert_all_refused(answers: &[Answer], rec: &Arc<Mutex<Recorded>>, presented: &str) {
-    assert_eq!(answers.len(), 14, "every IamService RPC is asked");
+    assert_swept_every_rpc(answers);
     for a in answers {
         let refusal = a
             .status
@@ -357,7 +402,7 @@ async fn the_gateway_leaf_is_admitted_on_every_rpc() {
 
     let answers = every_rpc(&iam, &rec, Via::As(Some(GATEWAY_CALLER)), &password).await;
 
-    assert_eq!(answers.len(), 14);
+    assert_swept_every_rpc(&answers);
     for a in &answers {
         if NO_UPSTREAM.contains(&a.rpc) {
             assert_eq!(

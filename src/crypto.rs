@@ -488,7 +488,7 @@ impl Keys {
 /// Applied before the blind index, so `Max`, `max` and `max ` produce the same
 /// index and cannot become three accounts. This has to happen here rather than
 /// in the database, because the database only ever sees the finished index.
-fn normalise(username: &str) -> String {
+pub(crate) fn normalise(username: &str) -> String {
     username.trim().to_lowercase()
 }
 
