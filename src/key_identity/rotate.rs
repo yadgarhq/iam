@@ -83,9 +83,13 @@ pub enum Expected {
     Absent,
 }
 
-/// A rotation that committed.
+/// A rotation that committed, now or on an earlier run.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rotated {
+    /// The store's marker already named the NEW key set: an earlier run
+    /// committed, and this run read and wrote nothing (`rows_read` 0,
+    /// `rows_rewritten` `None`).
+    pub already_rotated: bool,
     pub rows_read: usize,
     /// `None` only when the response was lost and the commit was confirmed
     /// by reading the marker under the new keys.
@@ -157,7 +161,11 @@ pub enum RotateError {
          replica stopped? Nothing was written; not retried"
     )]
     RowsChanged,
-    #[error("RotateKeyIdentity refused with {code:?}. Nothing was written; not retried")]
+    #[error(
+        "RotateKeyIdentity refused with {code:?}, a code iam-db answers only before its \
+         transaction commits (a request fault, or a message refused at the transport). Nothing \
+         was written; not retried"
+    )]
     Refused { code: tonic::Code },
     #[error(
         "RotateKeyIdentity COMMITTED but reports {rewritten} rows rewritten against {read} read. \
@@ -166,8 +174,9 @@ pub enum RotateError {
     CountMismatch { read: usize, rewritten: u32 },
     #[error(
         "RotateKeyIdentity's response was lost ({code:?}) and GetKeyIdentity under the NEW keys \
-         does not answer MATCH. The rotation may or may not have committed: replay the request \
-         under idempotency key {idempotency_key}, or restore from the backup"
+         does not answer MATCH. The rotation may or may not have committed: check the marker, then \
+         re-run the Job (it reports a store already rotated and exits 0), or restore from the \
+         backup. Idempotency key, for correlating iam-db's logs: {idempotency_key}"
     )]
     ResponseLost {
         code: tonic::Code,
@@ -201,6 +210,12 @@ pub async fn job() -> Result<(), Box<dyn std::error::Error>> {
     let (old_fingerprint, new_fingerprint) =
         (hex(&rotated.old_fingerprint), hex(&rotated.new_fingerprint));
     match rotated.rows_rewritten {
+        None if rotated.already_rotated => tracing::info!(
+            %old_fingerprint,
+            %new_fingerprint,
+            "ALREADY ROTATED: the store's marker names the new key set, so an earlier run \
+             committed. Nothing was read or written. Start iam with the new keys (ADR-0989)"
+        ),
         Some(rows_rewritten) => tracing::info!(
             rows_read = rotated.rows_read,
             rows_rewritten,
@@ -237,6 +252,22 @@ pub async fn rotate(
     let expected = match read_marker(client, ceiling, &old_fingerprint).await? {
         db::KeyIdentityOutcome::Match => Expected::Stored,
         db::KeyIdentityOutcome::Absent => Expected::Absent,
+        // A RE-RUN AFTER A COMMIT reads MISMATCH under the old keys, because
+        // the marker names the new ones. That is success, not a fault: say so
+        // and make no call.
+        db::KeyIdentityOutcome::Mismatch => {
+            return match read_marker(client, ceiling, &new_fingerprint).await {
+                Ok(db::KeyIdentityOutcome::Match) => Ok(Rotated {
+                    already_rotated: true,
+                    rows_read: 0,
+                    rows_rewritten: None,
+                    expected: Expected::Stored,
+                    old_fingerprint,
+                    new_fingerprint,
+                }),
+                _ => Err(RotateError::OldKeysNotStored("MISMATCH")),
+            }
+        }
         other => return Err(RotateError::OldKeysNotStored(short_name(other))),
     };
 
@@ -293,10 +324,13 @@ pub async fn rotate(
         Err(status) => match status.code() {
             tonic::Code::FailedPrecondition => return Err(RotateError::MarkerChanged),
             tonic::Code::Aborted => return Err(RotateError::RowsChanged),
-            code if outcome_unknown(code) => {
-                // THE CONTRACT'S RECOVERY: MATCH under the NEW keys means the
-                // rotation committed. Anything else, a read failure included,
-                // is the operator's to resolve.
+            code if definitely_refused(code) => return Err(RotateError::Refused { code }),
+            code => {
+                // EVERY OTHER CODE MAY FOLLOW A COMMIT: INTERNAL from a proxy's
+                // RST_STREAM or a response that failed to decode, as much as
+                // UNAVAILABLE or DEADLINE_EXCEEDED. THE CONTRACT'S RECOVERY:
+                // MATCH under the NEW keys means the rotation committed.
+                // Anything else, a read failure included, is the operator's.
                 match read_marker(client, ceiling, &new_fingerprint).await {
                     Ok(db::KeyIdentityOutcome::Match) => None,
                     _ => {
@@ -307,11 +341,11 @@ pub async fn rotate(
                     }
                 }
             }
-            code => return Err(RotateError::Refused { code }),
         },
     };
 
     Ok(Rotated {
+        already_rotated: false,
         rows_read: read.len(),
         rows_rewritten,
         expected,
@@ -320,15 +354,22 @@ pub async fn rotate(
     })
 }
 
-/// A code after which the call may have committed: the transport failed, or
-/// the deadline passed, before an answer arrived.
-fn outcome_unknown(code: tonic::Code) -> bool {
+/// A code that GUARANTEES nothing committed, beside FAILED_PRECONDITION and
+/// ABORTED, which have their own variants.
+///
+/// - INVALID_ARGUMENT: iam-db raises it from request checks before its
+///   transaction, or inside the transaction before the commit (a D9 key
+///   under another payload, a UNIQUE collision), and the dropped
+///   transaction rolls back (iam-db `service/key_identity/rotate.rs`).
+/// - OUT_OF_RANGE and RESOURCE_EXHAUSTED: a message over gRPC's size limit,
+///   refused at the transport before any handler runs (iamdb contract,
+///   RotateKeyIdentityRequest). iam-db's handler never answers either.
+///
+/// Every other code may arrive after a commit, so it takes the recovery read.
+fn definitely_refused(code: tonic::Code) -> bool {
     matches!(
         code,
-        tonic::Code::Unavailable
-            | tonic::Code::DeadlineExceeded
-            | tonic::Code::Cancelled
-            | tonic::Code::Unknown
+        tonic::Code::InvalidArgument | tonic::Code::OutOfRange | tonic::Code::ResourceExhausted
     )
 }
 

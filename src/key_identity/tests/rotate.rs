@@ -324,6 +324,11 @@ async fn a_marker_that_does_not_name_the_old_keys_aborts_with_no_call() {
     let (result, asked) = run(script).await;
 
     assert_eq!(result, Err(RotateError::OldKeysNotStored("MISMATCH")));
+    assert_eq!(
+        asked.get.len(),
+        2,
+        "the new keys were asked too, and MISMATCH"
+    );
     assert!(asked.list.is_empty());
     assert!(asked.rotate_key_identity.is_empty(), "no call");
 }
@@ -581,4 +586,133 @@ fn errors_carry_ids_and_check_names_only() {
     .to_string();
     assert!(message.contains("yadgar:user:0002"));
     assert!(!message.contains("Operator"));
+}
+
+// ---------------------------------------------------------------------------
+// REVIEW FOLLOW-UPS (iam#265): every code that may follow a commit is
+// recovered; a re-run after a commit is success
+// ---------------------------------------------------------------------------
+
+/// INTERNAL can follow a commit (a proxy's RST_STREAM, a response that failed
+/// to decode), so it takes the recovery read, and MATCH is a commit.
+///
+/// MUTATION THAT REDDENS: INTERNAL added to the definite-refusal codes.
+#[tokio::test]
+async fn internal_confirmed_by_the_new_marker_is_a_commit() {
+    let script = Script {
+        get: vec![
+            outcome(db::KeyIdentityOutcome::Match),
+            outcome(db::KeyIdentityOutcome::Match),
+        ],
+        rotate: vec![Answer::Failed(tonic::Code::Internal)],
+        ..stored(rows(&old(), 2))
+    };
+    let (result, asked) = run(script).await;
+
+    let rotated = result.expect("MATCH under the new keys is a commit");
+    assert_eq!(rotated.rows_rewritten, None);
+    assert!(!rotated.already_rotated);
+    assert_eq!(asked.rotate_key_identity.len(), 1, "one call, no retry");
+    assert_eq!(asked.get.len(), 2);
+    assert_eq!(asked.get[1].key_fingerprint, fingerprint(&new()));
+}
+
+/// INTERNAL the new marker does not confirm is a lost response, never a
+/// "nothing was written" refusal.
+#[tokio::test]
+async fn internal_not_confirmed_is_a_lost_response() {
+    let script = Script {
+        get: vec![
+            outcome(db::KeyIdentityOutcome::Match),
+            outcome(db::KeyIdentityOutcome::Mismatch),
+        ],
+        rotate: vec![Answer::Failed(tonic::Code::Internal)],
+        ..stored(rows(&old(), 2))
+    };
+    let (result, asked) = run(script).await;
+
+    match result {
+        Err(RotateError::ResponseLost { code, .. }) => assert_eq!(code, tonic::Code::Internal),
+        other => panic!("expected ResponseLost, got {other:?}"),
+    }
+    assert_eq!(asked.rotate_key_identity.len(), 1, "one call, no retry");
+}
+
+/// INVALID_ARGUMENT guarantees nothing committed: a refusal, with no recovery
+/// read.
+///
+/// MUTATION THAT REDDENS: INVALID_ARGUMENT dropped from the definite-refusal
+/// codes (it then takes the recovery read).
+#[tokio::test]
+async fn invalid_argument_is_a_definite_refusal_with_no_recovery_read() {
+    let script = Script {
+        rotate: vec![Answer::Failed(tonic::Code::InvalidArgument)],
+        ..stored(rows(&old(), 2))
+    };
+    let (result, asked) = run(script).await;
+
+    assert_eq!(
+        result,
+        Err(RotateError::Refused {
+            code: tonic::Code::InvalidArgument
+        })
+    );
+    assert_eq!(asked.rotate_key_identity.len(), 1, "one call, no retry");
+    assert_eq!(asked.get.len(), 1, "no recovery read");
+}
+
+/// A re-run after an earlier run committed: the old keys read MISMATCH and
+/// the new keys MATCH. That is success, with nothing read and no call.
+///
+/// MUTATION THAT REDDENS: MISMATCH under the old keys failing without the
+/// read under the new keys.
+#[tokio::test]
+async fn a_store_already_rotated_to_the_new_keys_is_success_with_no_call() {
+    let script = Script {
+        get: vec![
+            outcome(db::KeyIdentityOutcome::Mismatch),
+            outcome(db::KeyIdentityOutcome::Match),
+        ],
+        ..stored(rows(&new(), 2))
+    };
+    let (result, asked) = run(script).await;
+
+    let rotated = result.expect("already rotated is success");
+    assert!(rotated.already_rotated);
+    assert_eq!(rotated.rows_read, 0);
+    assert_eq!(rotated.rows_rewritten, None);
+    assert_eq!(asked.get.len(), 2);
+    assert_eq!(asked.get[1].key_fingerprint, fingerprint(&new()));
+    assert!(asked.list.is_empty(), "nothing read");
+    assert!(asked.rotate_key_identity.is_empty(), "no call");
+}
+
+/// The lost-response message tells the operator to re-run, never to replay
+/// a key no flag accepts; the key stays for log correlation.
+#[test]
+fn a_lost_response_says_re_run_not_replay() {
+    let message = RotateError::ResponseLost {
+        code: tonic::Code::Internal,
+        idempotency_key: "iam:rotate-keys:v1:k".into(),
+    }
+    .to_string();
+    assert!(message.contains("re-run the Job"), "{message}");
+    assert!(!message.contains("replay"), "{message}");
+    assert!(message.contains("iam:rotate-keys:v1:k"), "{message}");
+}
+
+/// INTERNAL is never reported as "nothing was written".
+#[test]
+fn only_definite_refusals_say_nothing_was_written() {
+    let refused = RotateError::Refused {
+        code: tonic::Code::InvalidArgument,
+    }
+    .to_string();
+    assert!(refused.contains("Nothing was written"));
+    let lost = RotateError::ResponseLost {
+        code: tonic::Code::Internal,
+        idempotency_key: String::new(),
+    }
+    .to_string();
+    assert!(!lost.contains("Nothing was written"), "{lost}");
 }
