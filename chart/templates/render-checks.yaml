@@ -356,6 +356,13 @@ Three bounds ride on the same loop. A port is refused below 1 (port 0 listens on
 nothing) and above 65535, the largest TCP port. A replica count is refused above
 2147483647, the int32 field Kubernetes stores it in. ZERO IS NOT REFUSED FOR `replicaCount`: `replicaCount` 0 stays legal while autoscaling is off (scale to zero, ruled 2026-11-03). `autoscaling.minReplicas` below 2 is refused while autoscaling is on (D55, yaadgaar 482), by the block at the end of this file.
 
+The two response-time floors are bounded both ways (yaadgaar 198, item 201, ruled 2026-11-07).
+`login.responseFloorMs` is refused below 250 and `redeemEnrolment.responseFloorMs` below 750, the
+measured floors: lowering one is a security change and needs a chart edit. Both are refused at 14000
+and above, because the caller's deadline is 14 s and a floor at or past it answers nothing in time.
+The values schema leaves both keys open, so this is the only guard, also under
+`--skip-schema-validation` (ADR-1150).
+
 ONLY A KNOB THE RENDER READS IS CHECKED. `replicaCount` feeds `replicas:` only while `autoscaling.enabled` is false, and `autoscaling.minReplicas`
 and `maxReplicas` feed the ScaledObject only while it is true,
 so a bad value in the arm that is off changes nothing and is not refused.
@@ -374,8 +381,8 @@ unconditionally, so a missing key reads as nil here and is refused too.
 */}}
 {{- $checks := list
       (dict "key" "iamDb.port" "value" .Values.iamDb.port "min" 1 "max" 65535)
-      (dict "key" "login.responseFloorMs" "value" .Values.login.responseFloorMs)
-      (dict "key" "redeemEnrolment.responseFloorMs" "value" .Values.redeemEnrolment.responseFloorMs) }}
+      (dict "key" "login.responseFloorMs" "value" .Values.login.responseFloorMs "min" 250 "max" 13999)
+      (dict "key" "redeemEnrolment.responseFloorMs" "value" .Values.redeemEnrolment.responseFloorMs "min" 750 "max" 13999) }}
 {{- if .Values.autoscaling.enabled }}
 {{- $checks = append $checks (dict "key" "autoscaling.minReplicas" "value" .Values.autoscaling.minReplicas "max" 2147483647) }}
 {{- $checks = append $checks (dict "key" "autoscaling.maxReplicas" "value" .Values.autoscaling.maxReplicas "max" 2147483647) }}

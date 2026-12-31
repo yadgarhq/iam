@@ -100,14 +100,19 @@ BAD_WHOLE = [1.5, 0.5, -1, "-1", "1.5", "abc", "", "0123", "08", "1e3", "1" * 19
              True, [], {}, None]
 
 
+# The floors are bounded to 250/750 .. 13999 (yaadgaar 198 item 201, `test_response_floor_bounds.py`), so
+# the cast and the whole-number ceiling are pinned below at a value inside that range.
+FLOOR_OK = {"login.responseFloorMs": 13999, "redeemEnrolment.responseFloorMs": 13999}
+
+
 @pytest.mark.parametrize("key,var", ENV_KNOBS)
 def test_an_env_knob_renders_a_values_file_number_without_an_exponent(key, var, tmp_path):
-    assert env(rendered(overlay(key, 1000000), tmp_path))[var] == "1000000"
+    assert env(rendered(overlay(key, float(FLOOR_OK[key])), tmp_path))[var] == "13999"
 
 
 @pytest.mark.parametrize("key,var", ENV_KNOBS)
 def test_an_env_knob_still_accepts_a_digit_string(key, var, tmp_path):
-    assert env(rendered(overlay(key, "30"), tmp_path))[var] == "30"
+    assert env(rendered(overlay(key, "13999"), tmp_path))[var] == "13999"
 
 
 @pytest.mark.parametrize("key,var", ENV_KNOBS)
@@ -117,11 +122,10 @@ def test_an_env_knob_that_is_not_a_whole_number_refuses_naming_the_key(key, var,
 
 
 @pytest.mark.parametrize("key,var", ENV_KNOBS)
-def test_the_whole_number_ceiling_is_exact(key, var, tmp_path):
-    assert env(rendered(overlay(key, 10**17), tmp_path))[var] == str(10**17)
-    assert env(rendered(overlay(key, "9" * 18), tmp_path))[var] == "9" * 18
-    refused_naming(overlay(key, 10**18), key.split(".")[-1], tmp_path)
-    refused_naming(overlay(key, "1" + "0" * 18), key, tmp_path)
+def test_the_whole_number_ceiling_is_still_refused_naming_the_key(key, var, tmp_path):
+    # The range cap now sits far below the 1e18 whole-number ceiling; both refuse.
+    for value in (10**17, "9" * 18, 10**18, "1" + "0" * 18):
+        refused_naming(overlay(key, value), key.split(".")[-1], tmp_path)
 
 
 @pytest.mark.parametrize("key,var", PORT_KNOBS)
