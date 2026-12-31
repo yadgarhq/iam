@@ -61,6 +61,11 @@ pub struct Limits {
     /// The most pages read. A corpus that still has a page after this many is
     /// refused, never rotated in part.
     pub max_pages: usize,
+    /// How many `GetKeyIdentity` reads under the NEW keys the recovery makes
+    /// after a call whose outcome is unknown, at least one.
+    pub recovery_reads: usize,
+    /// The wait before each recovery read after the first.
+    pub recovery_interval: Duration,
 }
 
 impl Limits {
@@ -71,6 +76,8 @@ impl Limits {
     pub const STANDARD: Self = Self {
         page_size: 500,
         max_pages: 1000,
+        recovery_reads: 25,
+        recovery_interval: Duration::from_secs(5),
     };
 }
 
@@ -331,9 +338,9 @@ pub async fn rotate(
                 // UNAVAILABLE or DEADLINE_EXCEEDED. THE CONTRACT'S RECOVERY:
                 // MATCH under the NEW keys means the rotation committed.
                 // Anything else, a read failure included, is the operator's.
-                match read_marker(client, ceiling, &new_fingerprint).await {
-                    Ok(db::KeyIdentityOutcome::Match) => None,
-                    _ => {
+                match committed(client, ceiling, &new_fingerprint, limits).await {
+                    true => None,
+                    false => {
                         return Err(RotateError::ResponseLost {
                             code,
                             idempotency_key,
@@ -352,6 +359,39 @@ pub async fn rotate(
         old_fingerprint,
         new_fingerprint,
     })
+}
+
+/// Whether the store's marker names the NEW key set, read up to
+/// `limits.recovery_reads` times, `limits.recovery_interval` apart.
+///
+/// POLLED, NOT READ ONCE (iam#265 review F4). A call that ended on
+/// DEADLINE_EXCEEDED can leave iam-db's transaction still running: a large
+/// corpus can outlive the iam-db request timeout, which `yadgar_dial` caps at
+/// 59 seconds. A single read made at once sees the old marker and reports a
+/// lost response for a rotation that commits a moment later. Bounded, so the
+/// Job always ends.
+async fn committed(
+    client: &mut IamDbServiceClient<Channel>,
+    ceiling: Duration,
+    new_fingerprint: &[u8],
+    limits: Limits,
+) -> bool {
+    for read in 0..limits.recovery_reads.max(1) {
+        if read > 0 {
+            tokio::time::sleep(limits.recovery_interval).await;
+        }
+        if let Ok(db::KeyIdentityOutcome::Match) =
+            read_marker(client, ceiling, new_fingerprint).await
+        {
+            return true;
+        }
+        tracing::info!(
+            read = read + 1,
+            of = limits.recovery_reads.max(1),
+            "the marker does not name the new key set yet; a commit may still be in flight"
+        );
+    }
+    false
 }
 
 /// A code that GUARANTEES nothing committed, beside FAILED_PRECONDITION and

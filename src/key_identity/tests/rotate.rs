@@ -21,6 +21,8 @@ const OTHER: ([u8; 32], [u8; 32]) = ([21u8; 32], [23u8; 32]);
 const SMALL: Limits = Limits {
     page_size: 2,
     max_pages: 100,
+    recovery_reads: 3,
+    recovery_interval: Duration::ZERO,
 };
 
 fn old() -> Keys {
@@ -342,6 +344,7 @@ async fn more_pages_than_the_cap_fail_closed_with_no_call() {
     let limits = Limits {
         page_size: 2,
         max_pages: 3,
+        ..SMALL
     };
     let (result, asked) = run_with(stored(rows(&old(), 10)), &old(), &new(), limits).await;
 
@@ -356,6 +359,7 @@ async fn a_corpus_that_ends_on_the_last_allowed_page_rotates() {
     let limits = Limits {
         page_size: 2,
         max_pages: 5,
+        ..SMALL
     };
     let corpus = rows(&old(), 10);
     let (result, asked) = run_with(stored(corpus.clone()), &old(), &new(), limits).await;
@@ -715,4 +719,75 @@ fn only_definite_refusals_say_nothing_was_written() {
     }
     .to_string();
     assert!(!lost.contains("Nothing was written"), "{lost}");
+}
+
+// ---------------------------------------------------------------------------
+// F4 (iam#265 review): the recovery read POLLS, so a commit still in flight
+// when the call's deadline passed is seen
+// ---------------------------------------------------------------------------
+
+/// DEADLINE_EXCEEDED while the transaction is still running: the first
+/// recovery reads see the old marker, a later one sees the new. That is a
+/// commit.
+///
+/// MUTATION THAT REDDENS: one recovery read only (`recovery_reads` ignored).
+#[tokio::test]
+async fn a_commit_still_in_flight_is_seen_by_a_later_recovery_read() {
+    let script = Script {
+        get: vec![
+            outcome(db::KeyIdentityOutcome::Match),
+            outcome(db::KeyIdentityOutcome::Mismatch),
+            outcome(db::KeyIdentityOutcome::Mismatch),
+            outcome(db::KeyIdentityOutcome::Match),
+        ],
+        rotate: vec![Answer::Failed(tonic::Code::DeadlineExceeded)],
+        ..stored(rows(&old(), 2))
+    };
+    let (result, asked) = run(script).await;
+
+    let rotated = result.expect("the third recovery read sees the commit");
+    assert_eq!(rotated.rows_rewritten, None);
+    assert_eq!(asked.rotate_key_identity.len(), 1, "one call, no retry");
+    assert_eq!(
+        asked.get.len(),
+        4,
+        "one marker read, then three recovery reads"
+    );
+    assert!(asked.get[1..]
+        .iter()
+        .all(|g| g.key_fingerprint == fingerprint(&new())));
+}
+
+/// The polling is bounded: after `recovery_reads` reads that never see the new
+/// marker, the response is lost.
+///
+/// MUTATION THAT REDDENS: an unbounded poll (the test then never ends; the
+/// timeout below fails it).
+#[tokio::test]
+async fn the_recovery_poll_is_bounded() {
+    let script = Script {
+        get: vec![
+            outcome(db::KeyIdentityOutcome::Match),
+            outcome(db::KeyIdentityOutcome::Mismatch),
+        ],
+        rotate: vec![Answer::Failed(tonic::Code::DeadlineExceeded)],
+        ..stored(rows(&old(), 2))
+    };
+    let (result, asked) = tokio::time::timeout(Duration::from_secs(20), run(script))
+        .await
+        .expect("the poll ends");
+
+    assert!(matches!(result, Err(RotateError::ResponseLost { .. })));
+    assert_eq!(asked.get.len(), 1 + SMALL.recovery_reads);
+}
+
+/// The production limits poll for at least two minutes, the window a large
+/// corpus's transaction may outlive the call's deadline by.
+#[test]
+fn the_standard_recovery_window_is_at_least_two_minutes() {
+    let standard = Limits::STANDARD;
+    let window =
+        standard.recovery_interval * u32::try_from(standard.recovery_reads).expect("small");
+    assert!(window >= Duration::from_secs(120), "{window:?}");
+    assert!(standard.recovery_reads > 1);
 }

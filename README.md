@@ -252,10 +252,9 @@ its next in-place restart (a certificate renewal under ADR-0523, an eviction,
 an OOM kill). Every replica then reads `MISMATCH` and crash-loops, and no
 rollout holds it back.
 
-No migration rewrites the marker today. A key rotation must rewrite the marker
-as part of the rotation, before the new keys reach a pod (yaadgaar 168, the
-rotate-keys Job of ADR-0989). Do not replace `iam-keys` until that rotation
-exists.
+Never replace `iam-keys` by itself. A key change goes through the rotation
+below, which rewrites every row and the marker in one step before the new keys
+reach a pod.
 
 Against a reachable `iam-db` the check decides within milliseconds of boot,
 before the `tcpSocket` readiness probe makes the pod Ready (2-4 s). When the
@@ -265,6 +264,60 @@ pod must stay Ready that long before the rollout counts it available, so a pod
 that exits on `MISMATCH` inside the window never counts and the old pods keep
 serving. A decision later than the window, and an in-place restart, are not
 covered.
+
+## Rotating the keys (ADR-0989)
+
+The rotation is OFFLINE. `iam` is stopped, the `iam rotate-keys` Job
+re-encrypts every `iam_user` row and replaces the key-identity marker in ONE
+`iam-db` transaction, and `iam` starts on the new keys. A partial rotation is
+not a state the store can hold. The Job proves the OLD key set over every row
+and the NEW key set over every value it sends before it calls `iam-db`, and it
+calls once. It logs counts and fingerprints only, never a key, a name or a
+ciphertext.
+
+1. **Back up the store.** Take a MariaDB backup of the `iam-db` database and
+   check that it restores. The backup is the only rollback.
+2. **Stop iam.** Scale the `iam` Deployment to 0 and wait until no `iam` pod
+   is left. With `autoscaling.enabled`, pause the ScaledObject first. A running
+   pod can create a row during the rotation, and the Job then fails on
+   `ABORTED` with nothing written.
+3. **Create the new keys Secret.** Two files of 32 raw bytes each, named
+   `encryption.key` and `blind-index.key`, in a Secret of their own (for
+   example `iam-keys-next`). In the reference deployment the keys live in
+   1Password: store the new pair there as new documents, then create the
+   Secret from them the way `make secrets` creates `iam-keys` (yadgarhq/argocd).
+   Do not touch `iam-keys` yet.
+4. **Run the Job.** Set `rotateKeys.enabled: true` and
+   `rotateKeys.newKeysSecret: iam-keys-next`, and sync. The Job
+   `iam-rotate-keys` mounts `keysSecret` as the OLD keys and the new Secret as
+   the NEW keys, dials `iam-db` with the Deployment's own `iamDb` settings and
+   client certificate, and runs once (`backoffLimit: 0`).
+5. **Read its log.** `kubectl logs job/iam-rotate-keys`. Success is
+   `rotation COMMITTED` with `rows_read`, `rows_rewritten` (always equal) and
+   both fingerprints. Every refusal names its cause:
+   - `the old-key proof failed for <user id>`: `keysSecret` is not the key set
+     the rows are under. Nothing was written.
+   - `GetKeyIdentity under the OLD keys answered MISMATCH`: the marker names
+     neither key set. Nothing was written.
+   - `RotateKeyIdentity answered FAILED_PRECONDITION` or `answered ABORTED`:
+     the store changed after the read. Nothing was written. Check that iam is
+     at 0, delete the Job, and run it again.
+   - `RotateKeyIdentity's response was lost`: the Job could not see whether the call committed,
+     even after two minutes of reading the marker. Delete the Job and run it
+     again. A re-run whose store already rotated logs `ALREADY ROTATED` and
+     exits 0, without a write.
+6. **Swap the keys.** Point `keysSecret` at the new Secret, or replace the
+   contents of `iam-keys` with the new pair (in the reference deployment:
+   update the 1Password documents, then `make secrets`). Set
+   `rotateKeys.enabled: false`, which deletes the Job.
+7. **Start iam.** Scale `iam` back (resume the ScaledObject). Each pod logs
+   that its key set is the one iam-db's rows were encrypted under (ADR-0764).
+   A pod that logs `MISMATCH` has the old keys: check step 6.
+
+**Rollback** is the backup from step 1, restored with `iam` at 0, then `iam`
+started on the OLD `iam-keys`. A rotation adds no migration, so `iam-db`'s
+schema version does not move and no `DatabaseAhead` refusal follows the
+restore. Keep the old key pair until the new one has served logins.
 
 ## A renewed certificate arrives by restart, not by reload
 
