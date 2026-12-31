@@ -99,3 +99,45 @@ async fn a_blank_lookup_records_invalid_argument() {
     );
     assert!(record.contains(r#""tool":"LookupUser""#), "{record}");
 }
+
+/// Yaadgaar 711 item 2. The store answers OK with an empty `user_id`, which the
+/// contract forbids: the call is refused as INTERNAL and RECORDED as INTERNAL,
+/// with no rows, and the record names neither the name nor an id.
+///
+/// MUTATIONS THIS CATCHES: `call.fail("INTERNAL")` deleted (the record reads
+/// UNRECORDED); the failure path reporting `rows: 1` as the success path does.
+#[tokio::test]
+async fn an_ok_with_an_empty_user_id_records_internal_and_no_rows() {
+    let (iam, _rec, _inv) = iam_with(FakeDb {
+        lookup_user_answer: Some(String::new()),
+        ..Default::default()
+    })
+    .await;
+    let record = the_call_record(iam.lookup_user_as(
+        Some(GATEWAY_CALLER),
+        with_request_id(lookup("carol-lookup-name"), FIRST_ID),
+    ))
+    .await;
+    assert!(record.contains(r#""tool":"LookupUser""#), "{record}");
+    assert!(record.contains(r#""outcome":"INTERNAL""#), "{record}");
+    assert!(!record.contains(r#""rows_returned":1"#), "{record}");
+    assert!(carries(&record, FIRST_ID), "{record}");
+    assert!(!record.contains("carol-lookup-name"), "{record}");
+}
+
+/// Yaadgaar 711 item 2, the other half: an OK answer records the one row it
+/// returned. MUTATION THIS CATCHES: `rows: 1` changed to `0` on the OK path.
+#[tokio::test]
+async fn an_ok_lookup_records_one_row() {
+    let (iam, _rec, _inv) = iam_with(FakeDb {
+        lookup_user_answer: Some("yadgar:user:carol".into()),
+        ..Default::default()
+    })
+    .await;
+    let record = the_call_record(iam.lookup_user_as(
+        Some(GATEWAY_CALLER),
+        with_request_id(lookup("carol-lookup-name"), FIRST_ID),
+    ))
+    .await;
+    assert!(record.contains(r#""rows_returned":1"#), "{record}");
+}

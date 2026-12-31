@@ -197,3 +197,32 @@ async fn an_ok_with_an_id_is_not_failed_closed() {
     assert_eq!(got.user_id, "yadgar:user:present");
     assert_eq!(rec.lock().expect("recorded").calls, 1);
 }
+
+/// Yaadgaar 711 item 4. An unknown name is an expected NOT_FOUND: it is not
+/// logged at ERROR. A real store failure still is.
+///
+/// MUTATION THIS CATCHES: `upstream_failed` logging every code at ERROR.
+#[tokio::test]
+async fn an_expected_not_found_is_not_an_error_but_a_real_failure_is() {
+    crate::service::tests::warnings_from_here();
+    let (refused, _) = refused_by(FakeDb::default(), "nobody-here").await;
+    assert_eq!(refused.code(), tonic::Code::NotFound);
+    let errors = |w: Vec<String>| {
+        w.into_iter()
+            .filter(|l| l.starts_with("ERROR") && l.contains("upstream iam-db call failed"))
+            .count()
+    };
+    assert_eq!(errors(crate::service::tests::warnings()), 0);
+
+    crate::service::tests::warnings_from_here();
+    let (refused, _) = refused_by(
+        FakeDb {
+            lookup_user_fails: Some((tonic::Code::Unavailable, "down")),
+            ..Default::default()
+        },
+        "nobody-here",
+    )
+    .await;
+    assert_eq!(refused.code(), tonic::Code::Unavailable);
+    assert_eq!(errors(crate::service::tests::warnings()), 1);
+}

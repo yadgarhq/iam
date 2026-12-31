@@ -442,7 +442,12 @@ fn refused() -> Status {
 /// rather than correcting the doc, because the doc was right about what should
 /// happen.
 fn upstream_failed(e: Status) -> Status {
-    tracing::error!(code = ?e.code(), message = %e.message(), "upstream iam-db call failed");
+    // An unknown name or credential is an answer, not a fault: not an ERROR.
+    if e.code() == tonic::Code::NotFound {
+        tracing::debug!(message = %e.message(), "upstream iam-db answered NOT_FOUND");
+    } else {
+        tracing::error!(code = ?e.code(), message = %e.message(), "upstream iam-db call failed");
+    }
     Status::new(e.code(), refusal_for(e.code()))
 }
 
