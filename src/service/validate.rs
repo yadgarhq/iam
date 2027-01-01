@@ -41,7 +41,7 @@ use super::*;
 /// label the column stores without complaint.
 ///
 /// **THE NUMBER IS THE COLUMN'S AND THAT COUPLING IS DELIBERATE**, which is the
-/// one way this differs from [`MAX_EXPIRES_IN_SECONDS`] above. That bound is a
+/// one way this differs from `MAX_EXPIRES_IN_SECONDS` above. That bound is a
 /// judgement about what a field MEANS, and it deliberately refuses to import a
 /// storage ceiling that moved between engine minor versions. A `VARCHAR` width
 /// does not move on its own: it is a declaration in a migration, and changing it
@@ -75,7 +75,7 @@ const MAX_LABEL_CHARS: usize = 255;
 /// JUDGEMENT.** ADR-0565 requires a bound to be re-argued per field; the
 /// argument here comes out identical twice because it is not an opinion about
 /// what a key MEANS. Two columns, one declared width, one unit. The derivation
-/// has no per-field term in it, exactly as [`MAX_ENCRYPTED_FIELD_BYTES`] has
+/// has no per-field term in it, exactly as `MAX_ENCRYPTED_FIELD_BYTES` has
 /// none. If either column widens, this constant is what has to move with it.
 ///
 /// **THE SWEEP, BECAUSE FIXING AN INSTANCE IS NOT CLOSING A CLASS — AND THE
@@ -107,7 +107,7 @@ const MAX_LABEL_CHARS: usize = 255;
 /// deduplication" wherever the contract allows one — `set_inherited_setting`
 /// skips the ledger entirely on an empty key. `RedeemEnrolment` requires a
 /// non-empty one, and that requirement is its own and predates this bound; see
-/// [`validate_redemption`].
+/// `validate_redemption`.
 const MAX_IDEMPOTENCY_KEY_CHARS: usize = 255;
 
 /// The longest caller-supplied ENTITY ID accepted, IN CHARACTERS: the width of
@@ -229,7 +229,7 @@ pub(super) fn check_idempotency_key(key: &str) -> Result<(), Status> {
 /// hand one to a column unguarded.
 ///
 /// The field is NAMED in the refusal, as ADR-0565 requires and as
-/// [`check_stored_names`] already does: two fields share this message, and one
+/// `check_stored_names` already does: two fields share this message, and one
 /// that named neither would send an operator to check both.
 pub(super) fn check_entity_id(field: &str, id: &str) -> Result<(), Status> {
     if id.chars().count() > MAX_ENTITY_ID_CHARS {

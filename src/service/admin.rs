@@ -30,7 +30,7 @@ use super::*;
 /// asserts 513. If the cipher or the framing changes, that test goes red before
 /// this number does.
 ///
-/// **BYTES AND NOT CHARACTERS, WHICH IS THE OPPOSITE OF [`MAX_LABEL_CHARS`] AND
+/// **BYTES AND NOT CHARACTERS, WHICH IS THE OPPOSITE OF `MAX_LABEL_CHARS` AND
 /// FOR THE SAME REASON.** That bound counts characters because `VARCHAR(255)` on
 /// utf8mb4 does; this one counts bytes because `VARBINARY(512)` does, and
 /// because `encrypt` enciphers `plaintext.as_bytes()`. Counting characters here
@@ -38,7 +38,7 @@ use super::*;
 /// four times the column — and hand the caller back the storage error this bound
 /// exists to delete.
 ///
-/// **ONE CONSTANT FOR TWO FIELDS, and unlike [`MAX_EXPIRES_IN_SECONDS`] that is
+/// **ONE CONSTANT FOR TWO FIELDS, and unlike `MAX_EXPIRES_IN_SECONDS` that is
 /// not a judgement being shared.** ADR-0565 requires a bound to be re-argued per
 /// field, and the argument here comes out identical twice over because it is not
 /// an opinion about what a field MEANS: `external_id` and `display_name` are
@@ -53,7 +53,7 @@ use super::*;
 /// and decrypted, never written from an input.
 ///
 /// Refusing here makes the outcome this service's own, and independent of a
-/// `sql_mode` it neither sets nor checks — the same argument [`MAX_LABEL_CHARS`]
+/// `sql_mode` it neither sets nor checks — the same argument `MAX_LABEL_CHARS`
 /// makes. Measured against the deployed instance on 2026-09-05, `sql_mode` is
 /// `STRICT_TRANS_TABLES`, so an over-long value ERRORS rather than truncating;
 /// under `sql_mode = ''` the same write would store a CLIPPED name and report
