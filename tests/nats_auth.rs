@@ -22,8 +22,9 @@
 //!
 //! What is given up by faking it is worth naming: this proves the client sends
 //! the credential and honours a refusal, NOT that a real `nats-server` accepts
-//! the password the deployment sets. That second half belongs to the deployment
-//! and is in `yadgarhq/deploy`'s MIGRATION_NOTES as a command a person runs.
+//! the password the deployment sets. That second half belongs to the deployment.
+//! `yadgarhq/deploy`'s MIGRATION_NOTES (a retired repository, kept as history)
+//! held it as a command a person runs.
 //! What is NOT given up is the assertion that matters most here — the bytes.
 
 use std::net::SocketAddr;
