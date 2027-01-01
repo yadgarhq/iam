@@ -168,7 +168,7 @@ server:
   limits:
     # Concurrent HTTP/2 streams per connection. Library range 1..=10000.
     maxConcurrentStreams: 256
-    # How often an idle connection is PINGed, in seconds. Range 1..=3600.
+    # How often an idle connection is PINGed, in seconds. Range 2..=3600.
     keepaliveIntervalSeconds: 30
     # How long a PING may go unanswered before the connection closes, in
     # seconds. Range 1..=600, and BELOW `keepaliveIntervalSeconds`.
