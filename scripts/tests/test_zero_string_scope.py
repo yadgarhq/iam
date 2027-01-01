@@ -73,10 +73,15 @@ def test_other_digit_string_replica_count_still_renders_its_value():
 
 
 @pytest.mark.parametrize("key", ["login.responseFloorMs", "redeemEnrolment.responseFloorMs"])
-def test_other_numeric_knob_still_accepts_the_zero_string(key):
-    # AC6: "other knobs keep their behaviour for "0""
+def test_a_response_floor_gets_its_range_refusal_for_the_zero_string_not_the_with_guard_one(key):
+    # AC6: the "0" carve-out stays scoped to the three `with`-guarded knobs. A response floor
+    # has a range since yaadgaar 198 item 201, so "0" is refused as below its minimum, by
+    # the range message and not by the carve-out's "treats as set" message.
     result = template("--set-string", f"{key}=0")
-    assert result.returncode == 0, combined(result)
+    assert result.returncode != 0, result.stdout
+    assert key in combined(result)
+    assert "at least" in combined(result)
+    assert "treats as set" not in combined(result)
 
 
 def test_set_string_zero_port_is_refused_naming_the_key_and_the_minimum():
