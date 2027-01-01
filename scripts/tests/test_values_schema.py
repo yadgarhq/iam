@@ -917,7 +917,9 @@ def test_optional_and_required_render_with_tls_and_a_ca_secret(tmp_path):
                     "clientAuth": mode,
                     "clientCaSecret": "iam-client-ca",
                     "clientCaSecretKey": "ca.crt",
-                }
+                },
+                # `"optional"` needs the NetworkPolicy on (yaadgaar 1497).
+                "networkPolicy": {"enabled": True},
             },
         )
         result = render(CHART, "--values", str(overlay))
