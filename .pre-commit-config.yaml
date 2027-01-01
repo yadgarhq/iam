@@ -157,3 +157,14 @@ repos:
         entry: pytest scripts/tests/ -q
         pass_filenames: false
         always_run: true
+      # Yaadgaar #198, #508: rustdoc with `-D warnings` over private items too, so a
+      # broken intra-doc link fails here rather than piling up unseen. It passes on
+      # main (iam#280 cleared the last seven). `env` sets the flag for this one call,
+      # so the flag never leaks into the developer's shell. `files:` keeps it off a
+      # commit that touches no Rust or manifest.
+      - id: cargo-doc
+        name: cargo doc (-D warnings, private items)
+        language: system
+        entry: env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
+        pass_filenames: false
+        files: \.(rs|toml)$
