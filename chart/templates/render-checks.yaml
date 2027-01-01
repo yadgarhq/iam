@@ -231,6 +231,20 @@ the render. With `tls.enabled` false none of this runs (ADR-0975, see above).
       "bundle in tls.clientCaSecret; it renders LISTEN_TLS_CLIENT_CA_FILE (ADR-0854)."))
       .Values.tls.clientAuth) }}
 {{- end }}
+{{/*
+yaadgaar #1497 (ADR-1804): `"optional"` IS REFUSED WHILE `networkPolicy.enabled` IS FALSE.
+`"optional"` lets a connection with no client certificate through the TLS handshake, and with
+the NetworkPolicy off nothing else limits who may reach port 50052, so the name check is the
+only wall. Set `tls.clientAuth` to "required", or turn `networkPolicy.enabled` on. `"off"` is
+refused above, so this arm sees `"optional"` and `"required"` only.
+*/}}
+{{- if and (eq .Values.tls.clientAuth "optional") (not (and (kindIs "map" .Values.networkPolicy) .Values.networkPolicy.enabled)) }}
+{{- fail (join "" (list
+      "iam: tls.clientAuth is \"optional\" while networkPolicy.enabled is false: \"optional\" lets a caller "
+      "with no client certificate through the handshake, and with the NetworkPolicy off nothing else limits "
+      "who may reach iam. Set tls.clientAuth to \"required\", or set networkPolicy.enabled to true "
+      "(yaadgaar 1497).")) }}
+{{- end }}
 {{- end }}
 {{/*
 `credential.lifetimeSeconds` (ADR-0972 (3), ledger 1628): REFUSED HERE, BY NAME, EVERY
