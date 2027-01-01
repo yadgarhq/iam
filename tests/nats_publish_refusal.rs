@@ -34,8 +34,9 @@
 //! would skip in CI. What is proved here is that a `-ERR` on an established
 //! connection is carried, verbatim, to an ERROR log naming the remedy. What is
 //! NOT proved is that a real `nats-server` emits that exact frame for a publish
-//! violation — that half belongs to `yadgarhq/deploy` and to a person running a
-//! command against a real broker.
+//! violation — that half belongs to the deployment that declares the broker (the
+//! `platform` chart; `yadgarhq/deploy` before its retirement) and to a person
+//! running a command against a real broker.
 
 use std::io::Write;
 use std::net::SocketAddr;

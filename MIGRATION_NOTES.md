@@ -3,6 +3,12 @@
 Commands for a human to run, and orderings a human must decide. Nothing here is
 applied automatically.
 
+**`yadgarhq/deploy` is retired (ADR-0803).** The entries below are dated run logs,
+and their present-tense mentions of `yadgarhq/deploy` were true when written. The
+broker and the `nats-auth` Secret they ask of it now come from the `platform`
+chart (the broker, and the `bootstrap-secrets` hook Job for the Secret), deployed by
+`yadgarhq/argocd` (`applications/yadgar.yaml`, argocd be1f7eb).
+
 ## The authentication event and the outbox relay (audit AU8; D94, ADR-1697, ADR-1698)
 
 **Not breaking for the render: the two new keys ship defaults.** The chart
