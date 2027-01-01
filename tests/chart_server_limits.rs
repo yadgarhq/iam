@@ -46,7 +46,7 @@ fn rows() -> Vec<Row> {
             "keepaliveIntervalSeconds",
             "LISTEN_KEEPALIVE_INTERVAL_SECS",
             30,
-            (1, 3_600),
+            (2, 3_600),
             Some(ServerLimits::KEEPALIVE_INTERVAL_SECS),
         ),
         (
