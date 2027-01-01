@@ -208,6 +208,10 @@ rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"]
 # assertion still passes vacuously. `yadgar-telemetry` pairs the same two
 # versions for the same reason.
 metrics-util = { version = "0.21", features = ["debugging"] }
+# `service::tests::store_refusal` builds an ErrorInfo from ANOTHER domain
+# (yaadgaar 154). Already in the lock file through `yadgar-telemetry`'s `grpc`
+# feature.
+tonic-types = "0.14"
 serde_json = "1"
 
 [lints.rust]

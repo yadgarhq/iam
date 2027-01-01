@@ -29,7 +29,9 @@ use std::time::Duration;
 use tonic::transport::Channel;
 use tonic::{Request, Response, Status};
 use yadgar_dial::Deadline;
+use yadgar_telemetry::grpc::store_refusal::reason_of;
 use yadgar_telemetry::observe::Call;
+use yadgar_telemetry::pb::yadgar::common::v1::StoreRefusalReason;
 
 use super::{upstream_failed, Iam};
 use crate::pb::yadgar::iamdb::v1::iam_db_service_client::IamDbServiceClient;
@@ -159,4 +161,31 @@ pub(super) fn store_failed(call: Call, failed: Status) -> Status {
 pub(super) fn recorded(call: Call, answered: Status) -> Status {
     call.fail(yadgar_telemetry::grpc::status_name(&answered));
     answered
+}
+
+/// The counter of `iam-db` refusals, by the store's reason (yaadgaar 154).
+///
+/// One label, `reason`, whose values are the `StoreRefusalReason` names and
+/// nothing else: `reason_of` reads every detail it does not recognise as
+/// UNSPECIFIED, so the set is closed whatever arrives (D67).
+pub(super) const STORE_REFUSAL_TOTAL: &str = "yadgar_iam_store_refusal_total";
+
+/// The internal reason `iam-db` attached to `failed`, counted when `failed` is
+/// a REFUSAL: a store that answered and said no. A store that could not answer
+/// (UNAVAILABLE, DEADLINE_EXCEEDED, INTERNAL, anything unlisted) is a failure,
+/// not a refusal, and is not counted.
+///
+/// **THE REASON GOES NO FURTHER THAN THE LOG AND THE COUNTER** (ruling (a)).
+/// Every caller answers with a status it builds itself, so the detail never
+/// reaches the response.
+pub(super) fn store_reason(failed: &Status) -> StoreRefusalReason {
+    use tonic::Code::{Aborted, AlreadyExists, FailedPrecondition, InvalidArgument, NotFound};
+    let reason = reason_of(failed);
+    if matches!(
+        failed.code(),
+        FailedPrecondition | NotFound | AlreadyExists | InvalidArgument | Aborted
+    ) {
+        metrics::counter!(STORE_REFUSAL_TOTAL, "reason" => reason.as_str_name()).increment(1);
+    }
+    reason
 }

@@ -225,10 +225,23 @@ struct FakeDb {
     record_delay: Duration,
     /// A `(code, message)` to fail `RecordAuthFailure` with, after recording.
     record_fails: Option<(tonic::Code, &'static str)>,
+    /// The internal store reason every scripted failure above carries
+    /// (yaadgaar 154), as a `yadgar.store` ErrorInfo detail built on the twin's
+    /// side of the wire. `None` answers with no detail, as an `iam-db` that
+    /// predates the reason does.
+    store_reason: Option<yadgar_telemetry::pb::yadgar::common::v1::StoreRefusalReason>,
     recorded: Arc<Mutex<Recorded>>,
 }
 
 impl FakeDb {
+    /// A scripted failure, with [`FakeDb::store_reason`] attached when set.
+    fn refusal(&self, code: tonic::Code, message: &'static str) -> Status {
+        match self.store_reason {
+            Some(reason) => yadgar_telemetry::grpc::store_refusal::refuse(code, reason, message),
+            None => Status::new(code, message),
+        }
+    }
+
     /// Count one arm reached, and keep the `grpc-timeout` it was told. See
     /// [`Recorded::calls`] and [`Recorded::told`].
     fn asked(&self, metadata: &tonic::metadata::MetadataMap) {
@@ -312,7 +325,7 @@ impl IamDbService for FakeDb {
         }
         tokio::time::sleep(self.lookup_delay).await;
         if let Some((code, message)) = self.lookup_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         let (user_id, argon2id_hash) = self.password.clone().unwrap_or_default();
         Ok(Response::new(db::GetPasswordHashResponse {
@@ -357,7 +370,7 @@ impl IamDbService for FakeDb {
             .push(req.into_inner());
         tokio::time::sleep(self.spend_delay).await;
         if let Some((code, message)) = self.redeem_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         Ok(Response::new(self.redeem.clone().unwrap_or(
             db::RedeemEnrolmentResponse {
@@ -382,7 +395,7 @@ impl IamDbService for FakeDb {
             seen.list_credentials.push(req.into_inner());
         }
         if let Some((code, message)) = self.list_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         Ok(Response::new(self.list_answer.clone()))
     }
@@ -401,7 +414,7 @@ impl IamDbService for FakeDb {
             .set_user_admin
             .push(req.into_inner());
         if let Some((code, message)) = self.set_user_admin_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         Ok(Response::new(db::SetUserAdminResponse {}))
     }
@@ -441,7 +454,7 @@ impl IamDbService for FakeDb {
         }
         tokio::time::sleep(self.mint_delay).await;
         if let Some((code, message)) = self.create_credential_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         Ok(Response::new(db::CreateCredentialResponse {
             credential_id: "yadgar:credential:fake".into(),
@@ -459,7 +472,7 @@ impl IamDbService for FakeDb {
             .revoke_credential
             .push(req.into_inner());
         if let Some((code, message)) = self.revoke_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         let user_id = self.revoke_echo.clone().unwrap_or_else(|| {
             let seen = self.recorded.lock().expect("recorded");
@@ -483,7 +496,7 @@ impl IamDbService for FakeDb {
             .revoke_all_credentials
             .push(req.into_inner());
         if let Some((code, message)) = self.revoke_all_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         Ok(Response::new(db::RevokeAllCredentialsResponse {
             revoked: self.revoke_all_answer,
@@ -502,7 +515,7 @@ impl IamDbService for FakeDb {
             .create_user
             .push(req.into_inner());
         if let Some((code, message)) = self.create_user_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         Ok(Response::new(db::CreateUserResponse {
             meta: self.create_user_id.clone().map(|id| Meta {
@@ -549,7 +562,7 @@ impl IamDbService for FakeDb {
             .sync_teams
             .push(req.into_inner());
         if let Some((code, message)) = self.sync_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         Ok(Response::new(self.sync_answer.clone()))
     }
@@ -569,7 +582,7 @@ impl IamDbService for FakeDb {
             seen.lookup_user.push(req.into_inner());
         }
         if let Some((code, message)) = self.lookup_user_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         match &self.lookup_user_answer {
             Some(user_id) => Ok(Response::new(db::LookupUserResponse {
@@ -649,7 +662,7 @@ impl IamDbService for FakeDb {
             .record_ended
             .push(Instant::now());
         if let Some((code, message)) = self.record_fails {
-            return Err(Status::new(code, message));
+            return Err(self.refusal(code, message));
         }
         Ok(Response::new(db::RecordAuthFailureResponse {
             id: "yadgar:auth-event:01920000-0000-7000-8000-000000000001".into(),
@@ -4939,6 +4952,7 @@ mod gate;
 mod gate_transport;
 mod lifetime;
 mod lookup_user;
+mod store_refusal;
 mod team_admin;
 mod team_sync;
 mod telemetry_boundary;

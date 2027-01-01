@@ -243,7 +243,8 @@ impl Iam {
         match minted {
             Ok(created) => Ok(created),
             Err(moved) if moved.code() == tonic::Code::FailedPrecondition => {
-                tracing::info!(upstream = %moved.message(), "a mint lost the credential epoch race");
+                let reason = store_reason(&moved).as_str_name();
+                tracing::info!(upstream = %moved.message(), reason, "a mint lost the credential epoch race");
                 Err(MintRefused::EpochMoved)
             }
             Err(cut) if cut_off(&cut) => Err(MintRefused::CutOff),
