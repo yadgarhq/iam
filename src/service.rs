@@ -67,7 +67,7 @@ pub const SERVICE: &str = "iam";
 
 pub use lifetime::{CredentialLifetime, LIFETIME_CHART_KEY, LIFETIME_ENV};
 pub use store::IamDb;
-use store::{cut_off, recorded, store_failed};
+use store::{cut_off, recorded, store_failed, store_reason};
 pub use teams::{
     parse_admin_from_team, ADMIN_FROM_TEAM_CHART_KEY, ADMIN_FROM_TEAM_ENV, SEEDER_CALLER,
     SEEDER_PRINCIPAL,
@@ -441,12 +441,17 @@ fn refused() -> Status {
 /// with that name already exists" and "no such credential". Replacing the message
 /// rather than correcting the doc, because the doc was right about what should
 /// happen.
+///
+/// The store's internal reason (yaadgaar 154) is read by [`store_reason`] for
+/// the log and the counter. The answer is built fresh from the code, so the
+/// detail never reaches the caller: the fresh status IS the strip.
 fn upstream_failed(e: Status) -> Status {
+    let reason = store_reason(&e).as_str_name();
     // An unknown name or credential is an answer, not a fault: not an ERROR.
     if e.code() == tonic::Code::NotFound {
-        tracing::debug!(message = %e.message(), "upstream iam-db answered NOT_FOUND");
+        tracing::debug!(message = %e.message(), reason, "upstream iam-db answered NOT_FOUND");
     } else {
-        tracing::error!(code = ?e.code(), message = %e.message(), "upstream iam-db call failed");
+        tracing::error!(code = ?e.code(), message = %e.message(), reason, "upstream iam-db call failed");
     }
     Status::new(e.code(), refusal_for(e.code()))
 }
