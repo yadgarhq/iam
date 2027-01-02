@@ -35,7 +35,7 @@ repos:
     # the file. A second `repo:` entry pinning the same repository at a
     # second rev was the alternative, and it is the drift the shared
     # manifest exists to prevent.
-    rev: v1.102.1
+    rev: v1.109.0
     hooks:
       - id: gitleaks
       - id: prettier
@@ -121,6 +121,7 @@ repos:
       # check — so a half that examined nothing is red rather than green.
       - id: chart-baseline
       - id: chart-network-policy
+      - id: chart-required-defaults
 
   # LOCAL, because it is this repository's own content assertion rather than a rule
   # the estate shares. Until this hook the chart was covered by `helm lint --strict`
