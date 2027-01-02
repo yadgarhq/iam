@@ -808,6 +808,10 @@ message RevokeAllCredentialsResponse {
 // row this returns. The tombstones stay in the store — D26 keeps "which
 // credential was used" answerable — and are simply not this RPC's answer.
 message ListCredentialsRequest {
+  // REQUIRED. An empty user_id is refused with INVALID_ARGUMENT naming
+  // `user_id`, before any statement runs (ADR-1921). A user_id that names no
+  // user, or a deleted user, is not refused: the answer is OK with an empty
+  // page, never NOT_FOUND, so this read is no existence oracle.
   string user_id = 1;
   int32 page_size = 2;
   string page_token = 3;
@@ -1410,8 +1414,9 @@ enum KeyIdentityOutcome {
 // expect — an `iam-db` deployed from an earlier tag does not carry this arm at
 // all and answers it to every call. This arm is a read and REFUSES NOTHING
 // ABOUT THE STORED MARKER — it still refuses a MALFORMED REQUEST, with
-// INVALID_ARGUMENT, by the two presence rules its fields state, and that is a
-// fact about the request rather than about the marker. The one refusal about
+// INVALID_ARGUMENT, by the two presence rules its fields state and for a value
+// that does not fit its column (a `key_fingerprint` over 255 bytes), and that
+// is a fact about the request rather than about the marker. The one refusal about
 // the marker on the whole key-identity pair belongs to SetKeyIdentity below,
 // which states it. A VERSION SKEW IS NOT AMONG THESE
 // STATUSES and never was a status: ADR-0765 makes it the member named above, on
@@ -1571,9 +1576,11 @@ message GetKeyIdentityResponse {
 // CHANNEL, and that is what makes FAILED_PRECONDITION unambiguous here. The
 // arm's other refusals are about the REQUEST rather than the marker and all
 // carry INVALID_ARGUMENT: an empty `key_fingerprint`, a zero
-// `derivation_version`, and D9's replay of a key under a different payload. A
+// `derivation_version`, a value that does not fit its column (a
+// `key_fingerprint` over 255 bytes, an idempotency key over 255 characters),
+// and D9's replay of a key under a different payload. A
 // caller that cannot tell a bad request from a bad store has a different
-// problem, and that separation is why one code can serve three request faults
+// problem, and that separation is why one code can serve four request faults
 // while the store's own refusal keeps its own. An earlier round gave this
 // refusal and a version skew the SAME status on the argument that they are one
 // operational fact — this is not a first boot — with two detections. ADR-0765
@@ -1605,12 +1612,20 @@ message GetKeyIdentityResponse {
 // differently on them.
 //
 // NO `unverified_actor`, AND UNLIKE SetPassword ABOVE THE EXCLUSION IS NOT
-// ARGUABLE. Every other writing arm on this boundary carries the field because
+// ARGUABLE. The writing arms that record an actor carry the field because
 // a person somewhere asked for the write and the audit record should say who.
 // Nobody asks for this one: `iam` calls it from its own startup task, against
 // its own key material, with no request in flight and no gateway involved.
 // There is no actor to record, and a field for one would invite an
 // implementation to put something in it.
+//
+// IT IS NOT THE ONLY WRITING ARM WITHOUT THE FIELD. The two other writing arms
+// in the key-identity family carry none either: AdoptKeyIdentity and
+// RotateKeyIdentity. `iam` calls AdoptKeyIdentity on its own proof, with no
+// gateway involved; an operator starts the RotateKeyIdentity Job against this
+// service directly.
+// GetKeyIdentity and ListKeyIdentityEvidence are reads and write nothing, so
+// the question does not arise for them.
 message SetKeyIdentityRequest {
   // D9's key. THE PAYLOAD FOR THE COMPARISON IS `key_fingerprint` AND
   // `derivation_version`, the other two fields of this message —
@@ -1781,7 +1796,9 @@ message ListKeyIdentityEvidenceResponse {
 //
 // THE REFUSALS. INVALID_ARGUMENT for the request: an empty `key_fingerprint`,
 // a zero `derivation_version`, an empty `evidence_user_ids`, a duplicate id in
-// `evidence_user_ids`, more than 64 ids, and D9's replay of a key under a
+// `evidence_user_ids`, more than 64 ids, a value that does not fit its column
+// (a `key_fingerprint` over 255 bytes, an idempotency key over 255
+// characters), and D9's replay of a key under a
 // different payload. FAILED_PRECONDITION, nothing written, when no marker is
 // stored and the ids are not exactly the N oldest rows: an id names no row, or
 // the set is not the oldest. That includes every call against an empty store,
