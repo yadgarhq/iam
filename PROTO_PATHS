@@ -11,3 +11,11 @@ yadgar/iamdb/v1
 # outbox relay encodes its `AuthEvent` as the payload of each NATS request and
 # decodes `RecordAuthEventResponse` from each reply.
 yadgar/audit/v1
+#
+# ORDER (ADR-1422, yaadgaar 1553): the `proto` job of the `repin` workflow in
+# yadgarhq/actions reads the last line below and never moves PROTO_VERSION above
+# the lowest PROTO_VERSION those repositories carry on their default branch. The
+# server goes first, then its callers. That line holds names only. iam dials
+# `iam-db` (IamDbService) and sends each outbox AuthEvent to `audit` as a NATS
+# request, decoding its RecordAuthEventResponse (src/relay.rs).
+# after: iam-db audit
